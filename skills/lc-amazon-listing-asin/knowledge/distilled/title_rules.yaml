@@ -11,7 +11,7 @@ rules:
 - id: title_budget
   type: required
   source_id: amazon_title_2026
-  prompt_fragment: 非媒介类标题 ≤75 字符（含空格），2026-07-27 起超长标题会被 Amazon 逐步替换为 AI 推荐版本。先给完整品名、必要规格和子体识别值留出空间，超长时移走次要卖点，不截断品名、单位或变体值。
+  prompt_fragment: 非媒介类标题 ≤75 字符（含空格），2026-07-27 起超长标题会被 Amazon 逐步替换为 AI 推荐版本。空间按这个顺序给：品牌（已知时）→ 核心词和完整品名 → 子体识别值（子标题）→ 最主要的一个购买理由（用途、人群、场景或关键差异）→ 通过规格关卡的规格（最多 1 个）。超长时先删规格和次要卖点，不删核心词、品名和子体识别值，不截断单位。75 字符是上限不是指标：写不满没关系，不拿参数、尺寸凑字数。
   limit_ref: default_limits.title_max_chars
 - id: title_compliance
   type: required
@@ -20,7 +20,15 @@ rules:
 - id: title_keyword_coverage
   type: editorial
   source_id: amazon_search_terms_2026
-  prompt_fragment: 在自然语序前提下尽量用到 60–75 字符：品牌（已知时）+ 完整品名 + 最重要的差异或规格，把高流量 eligible 词的核心词放进标题。同义品名不堆叠；其他有效词放入 Highlight、五点或后台词。写完脱离词表重读，确认一眼能看懂卖的是什么。
+  prompt_fragment: 标题结构：品牌（已知时）+ 核心词（完整品名）+ 最主要的一个购买理由 + 场景或人群。核心词（主卖点的精准属性精准词）放在最前面，泛词大词包含在核心词里；同义品名不堆叠；其他有效词放入 Highlight、五点或后台词。写完脱离词表重读，确认一眼能看懂卖的是什么、为什么买；靠参数撑起来的标题要重写。
+- id: title_core_keywords
+  type: required
+  source_id: skill_editorial_v2
+  prompt_fragment: 写标题前在 05_title_keywords.json 的 title_plan 定三样：①primary_attribute——本品最主要的一个卖点，写成目标语言的精准属性词（terms，可以几种写法），引用已确认事实；用户给了主卖点（00 的 primary_selling_point）就照用户的（source=user），否则自己定（source=model）：本品确实有、买家在搜、最能和竞品拉开差距。②product_name_terms——本品的产品名称词。③core_keywords——1–2 个核心词，必须是精准属性精准词：同一个 eligible、适用全部子体的词里既有产品名称词、又有主卖点的精准属性词；泛词大词（只有品名）和泛属性精准词（品名 + 泛属性）都不入选；两个核心词都带主卖点，只是换种说法。排序：有搜索量的按搜索量 → 相关产品数（几个竞品表格里有这个词）→ 购买率；都没有搜索量时按相关产品数 → 购买率；排第一的必须入选。词库里一个带主卖点的精准词都没有时，才用“主卖点 + 品名”组一个本品补充词。每个核心词都要整词、不拆散地写进标题（单品标题、父标题和每个子标题），尽量放在前半段；泛词大词包含在核心词里，自然也进了标题。核心词不合格、排第一的没选、没整词进标题，验收都不通过。
+- id: title_spec_gate
+  type: required
+  source_id: skill_editorial_v2
+  prompt_fragment: 参数、规格、尺寸、容量、重量、功率等默认不进标题，满足下面之一才进，并登记在 title_plan.title_specs：①searched——买家带着这个规格搜（eligible 词里有带这个规格的词，如 6 ft usb c cable、10 ft extension cord）；②identity——规格是品名的一部分（如 Queen 床品、USB-C），删了就认不出卖的是什么；③user——用户要求标题写它。除 identity 外标题最多 1 个规格。子标题里的子体区分值（尺寸、容量等）照 title_template 写，不登记、不占名额。买家用文字描述的就写文字（买家搜 small 就写 Small，不写 6 in）。没过关的规格写进五点、长描、后台属性和尺寸图。用户要求标题不写规格（title_spec=exclude）时只保留 identity；要求写（include）时按用户指定的写 1 个。标题里出现没登记的规格，验收不通过。
 - id: title_localization
   type: required
   source_id: user_unit_localization

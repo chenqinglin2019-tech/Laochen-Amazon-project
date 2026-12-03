@@ -27,6 +27,7 @@ DECISION_CODES = {
     "excluded": {"product_mismatch", "fact_conflict", "user_restriction", "unusable_query"},
 }
 DOWNSTREAM = ("05_title_keywords.json", "06_qa.json", "07_listing.json")
+INPUT = "00_product_input.json"
 
 
 def norm(value):
@@ -554,7 +555,224 @@ def scope_allows(record, targets):
     return record.get("applies_to") == ["all"] or set(targets) <= set(record.get("applies_to", []))
 
 
-def check_usage(profile, decisions, title_keywords=None, qa=None, listing=None):
+TITLE_SPEC_POLICIES = ("auto", "include", "exclude")
+TITLE_SPEC_BASES = ("searched", "identity", "user")
+CORE_ROLES = ("identity", "synonym")
+
+
+def title_spec_policy(product_input):
+    """User's choice in 00_product_input.json: title_spec auto/include/exclude; missing means auto."""
+    value = None
+    if isinstance(product_input, dict):
+        value = product_input.get("title_spec")
+        if value is None and isinstance(product_input.get("constraints"), dict):
+            value = product_input["constraints"].get("title_spec")
+    if isinstance(value, dict):
+        value = value.get("mode")
+    return value if value in TITLE_SPEC_POLICIES else "auto"
+
+
+def _title_targets(profile, listing):
+    """(path, title, item_highlight, measurement ids that are this child's variation values)."""
+    if not isinstance(listing, dict):
+        return []
+    if profile.get("listing_mode") != "family":
+        return [("title", listing.get("title"), listing.get("item_highlight"), set())]
+    variant_values = {}
+    for variant in profile.get("variants", []) if isinstance(profile.get("variants"), list) else []:
+        if isinstance(variant, dict):
+            attributes = variant.get("attributes") if isinstance(variant.get("attributes"), dict) else {}
+            variant_values[variant.get("variant_id")] = {a.get("measurement_id") for a in attributes.values()
+                                                         if isinstance(a, dict) and nonempty(a.get("measurement_id"))}
+    parent = listing.get("parent") if isinstance(listing.get("parent"), dict) else {}
+    result = [("parent.title", parent.get("title"), parent.get("item_highlight"), set())]
+    for variant in listing.get("variants", []) if isinstance(listing.get("variants"), list) else []:
+        if isinstance(variant, dict):
+            vid = variant.get("variant_id")
+            result.append(("variants.%s.title" % vid, variant.get("title"), variant.get("item_highlight"), variant_values.get(vid, set())))
+    return result
+
+
+def _registered_specs(profile):
+    """display_text -> measurement ids, for every registered measurement (root and children)."""
+    displays = {}
+    owners = [profile] + [v for v in profile.get("variants", []) if isinstance(v, dict)] if isinstance(profile.get("variants"), list) else [profile]
+    for owner in owners:
+        for item in owner.get("measurements", []) if isinstance(owner.get("measurements"), list) else []:
+            if isinstance(item, dict) and nonempty(item.get("measurement_id")) and nonempty(item.get("display_text")):
+                displays.setdefault(item["display_text"].strip(), set()).add(item["measurement_id"])
+    return displays
+
+
+def _specs_in(text, displays, skip):
+    if not isinstance(text, str):
+        return {}
+    found = {}
+    for shown, ids in displays.items():
+        ids = ids - skip
+        if ids and contains_phrase(text, shown):
+            found[shown] = ids
+    # "6 in" inside "6 in x 3 in" style overlaps: keep the longest registered text only.
+    return {shown: ids for shown, ids in found.items()
+            if not any(other != shown and contains_phrase(other, shown) for other in found)}
+
+
+def _plain_number(metric, *keys):
+    for key in keys:
+        value = metric.get(key) if isinstance(metric, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _core_parts(profile, by_word, plan, product_input, add):
+    """Validate title_plan.product_name_terms and primary_attribute; return both term lists."""
+    identity = profile.get("product_identity") if isinstance(profile.get("product_identity"), dict) else {}
+    anchors = [identity.get("canonical_name")] + list(identity.get("protected_terms") or [])
+    names = plan.get("product_name_terms")
+    if not isinstance(names, list) or not names or any(not nonempty(t) for t in names):
+        add("keyword_name_terms", "title_plan.product_name_terms", "product_name_terms 要列出本品的产品名称词（目标语言）")
+        names = []
+    for term in names:
+        item = by_word.get(norm(term))
+        if not (item and item.get("decision") == "eligible" and item.get("role") in CORE_ROLES) and not any(nonempty(a) and contains_phrase(a, term) for a in anchors):
+            add("keyword_name_terms", "title_plan.product_name_terms", "产品名称词要是可用的产品名称词（role identity/synonym），或出现在本品品名、必保词里：" + term)
+    attr = plan.get("primary_attribute")
+    if not isinstance(attr, dict):
+        add("keyword_primary_attribute", "title_plan.primary_attribute", "要定本品最主要的一个卖点（primary_attribute：terms、fact_ids、source、reason）")
+        return names, []
+    terms = attr.get("terms")
+    if not isinstance(terms, list) or not terms or any(not nonempty(t) for t in terms):
+        add("keyword_primary_attribute", "title_plan.primary_attribute.terms", "主卖点要写成目标语言的精准属性词（可以几种写法）")
+        terms = []
+    facts = {f.get("fact_id"): f for f in profile.get("facts", []) if isinstance(f, dict)} if isinstance(profile.get("facts"), list) else {}
+    fact_ids = attr.get("fact_ids")
+    if not isinstance(fact_ids, list) or not fact_ids or any(not (facts.get(f) or {}).get("status") == "confirmed" or not nonempty((facts.get(f) or {}).get("source_ref")) for f in fact_ids):
+        add("keyword_primary_attribute", "title_plan.primary_attribute.fact_ids", "主卖点要引用画像里已确认、有来源的事实")
+    point = product_input.get("primary_selling_point") if isinstance(product_input, dict) else None
+    if point is None and isinstance(product_input, dict) and isinstance(product_input.get("constraints"), dict):
+        point = product_input["constraints"].get("primary_selling_point")
+    if attr.get("source") not in ("model", "user") or (nonempty(point) and attr.get("source") != "user"):
+        add("keyword_primary_attribute", "title_plan.primary_attribute.source", "source 写 model 或 user；用户给了主卖点（00 的 primary_selling_point）时必须照用户的写 user")
+    if not nonempty(attr.get("reason")):
+        add("keyword_primary_attribute", "title_plan.primary_attribute.reason", "要写为什么它是最主要的卖点")
+    return names, terms
+
+
+def top_precise_keyword(by_word, raw, name_terms, attr_terms):
+    """排第一的精准属性精准词：有搜索量的按搜索量 → 相关产品数 → 购买率；都没有搜索量时按相关产品数 → 购买率。
+    相关产品数 = 有这个词的竞品表格数（source_file_count；竞品 ASIN 来源没有这一项，但那边的词都有搜索量）。"""
+    metrics = keyword_metrics(raw)
+    rows = []
+    for record in by_word.values():
+        word = record.get("keyword")
+        if record.get("decision") != "eligible" or record.get("applies_to") != ["all"] or record.get("origin") != "raw" or not isinstance(word, str):
+            continue
+        if not (any(contains_phrase(word, t) for t in name_terms) and any(contains_phrase(word, t) for t in attr_terms)):
+            continue
+        metric = metrics.get(record.get("normalized"), {})
+        rows.append((record, _plain_number(metric, "searches", "monthly_searches"), _plain_number(metric, "source_file_count"), _plain_number(metric, "purchase_rate")))
+    searched = [row for row in rows if row[1] and row[1] > 0]
+    if searched:
+        record, searches, sources, _ = min(searched, key=lambda row: (-row[1], -(row[2] or 0), -(row[3] or 0)))
+        return record, "搜索量 %s" % searches
+    if rows:
+        record, _, sources, _ = min(rows, key=lambda row: (-(row[2] or 0), -(row[3] or 0)))
+        return record, "都没有搜索量，按相关产品数 %s" % (sources if sources is not None else "未知")
+    return None, ""
+
+
+def check_title_plan(profile, by_word, title_keywords, listing=None, product_input=None, raw=None):
+    """Title focus: 1-2 core keywords written intact into every title; specs only through the gate.
+
+    Core keywords are 精准属性精准词 of the main selling point (product name word + its precise
+    attribute word), and must include the top-ranked one. A spec-heavy Item Highlight is a warning.
+    """
+    issues = []
+
+    def add(code, path, message, severity="error"):
+        issues.append(dict(code=code, path=path, message=message, severity=severity))
+
+    plan = title_keywords.get("title_plan")
+    if not isinstance(plan, dict):
+        add("keyword_title_plan_missing", "title_plan", "05_title_keywords.json 缺少 title_plan：写标题前要定 1–2 个核心词和标题规格")
+        return issues
+    core = plan.get("core_keywords")
+    if not isinstance(core, list) or not 1 <= len(core) <= 2 or any(not nonempty(w) for w in core) or len({norm(w) for w in core if nonempty(w)}) != len(core):
+        add("keyword_core_count", "title_plan.core_keywords", "标题核心词要 1–2 个，不重复")
+        core = [w for w in core if nonempty(w)] if isinstance(core, list) else []
+    name_terms, attr_terms = _core_parts(profile, by_word, plan, product_input, add)
+    for index, word in enumerate(core):
+        path = "title_plan.core_keywords[%d]" % index
+        item = by_word.get(norm(word))
+        if not item or item.get("decision") != "eligible":
+            add("keyword_core_quarantine", path, "核心词必须是可用词：" + word)
+        elif item.get("applies_to") != ["all"]:
+            add("keyword_core_scope", path, "核心词必须适用全部子体：" + word)
+        elif not (any(contains_phrase(word, t) for t in name_terms) and any(contains_phrase(word, t) for t in attr_terms)):
+            add("keyword_core_not_precise", path, "核心词要是精准属性精准词：同时带产品名称词（product_name_terms）和主卖点的精准属性词（primary_attribute.terms），泛词大词、泛属性精准词不能当核心词：" + word)
+    if not nonempty(plan.get("reason")):
+        add("keyword_title_plan_shape", "title_plan.reason", "title_plan 要写选这几个核心词的理由")
+    policy = title_spec_policy(product_input)
+    if plan.get("spec_policy") != policy:
+        add("keyword_spec_policy", "title_plan.spec_policy", "spec_policy 要照 00_product_input.json 的 title_spec 填：" + policy)
+    specs = plan.get("title_specs", [])
+    if not isinstance(specs, list):
+        add("keyword_title_specs_shape", "title_plan.title_specs", "title_specs 必须是数组")
+        specs = []
+    displays = _registered_specs(profile)
+    known_ids = set().union(*displays.values()) if displays else set()
+    planned, counted = set(), 0
+    for index, spec in enumerate(specs):
+        path = "title_plan.title_specs[%d]" % index
+        if not isinstance(spec, dict) or not nonempty(spec.get("measurement_id")) or spec.get("basis") not in TITLE_SPEC_BASES or not nonempty(spec.get("reason")):
+            add("keyword_title_specs_shape", path, "每项要有 measurement_id、basis（searched / identity / user）和 reason")
+            continue
+        if spec["measurement_id"] not in known_ids:
+            add("keyword_title_specs_shape", path, "measurement_id 不在画像登记的规格里：" + spec["measurement_id"])
+        planned.add(spec["measurement_id"])
+        basis = spec["basis"]
+        counted += basis != "identity"
+        if policy == "exclude" and basis != "identity":
+            add("keyword_title_spec_excluded", path, "用户要求标题不写规格，只有属于品名一部分的规格（identity）可以保留")
+        if basis == "user" and policy != "include":
+            add("keyword_title_spec_basis", path, "basis=user 只在用户要求标题写规格（title_spec=include）时使用")
+        if basis == "searched":
+            words = spec.get("keywords")
+            if not isinstance(words, list) or not words:
+                add("keyword_title_spec_basis", path, "basis=searched 要列出买家带着这个规格搜的可用词")
+            else:
+                for word in words:
+                    item = by_word.get(norm(word)) if isinstance(word, str) else None
+                    if not item or item.get("decision") != "eligible":
+                        add("keyword_title_spec_basis", path, "basis=searched 的词必须是可用词：" + str(word))
+    if counted > 1:
+        add("keyword_title_spec_count", "title_plan.title_specs", "标题最多写 1 个规格（属于品名一部分的 identity 不占名额）")
+    if policy == "include" and not any(isinstance(s, dict) and s.get("basis") == "user" for s in specs) and not nonempty(plan.get("spec_note")):
+        add("keyword_title_spec_include", "title_plan.title_specs", "用户要求标题写规格：登记一个 basis=user 的规格，资料里没有时在 spec_note 说明")
+    if raw is not None and core and name_terms and attr_terms:
+        top, basis = top_precise_keyword(by_word, raw, name_terms, attr_terms)
+        if top is None:
+            add("keyword_core_no_data", "title_plan.core_keywords", "词库里没有带主卖点的精准属性精准词，核心词用的是本品补充词，没有搜索数据", "warning")
+        elif norm(top["keyword"]) not in {norm(w) for w in core}:
+            add("keyword_core_not_top", "title_plan.core_keywords", "核心词里要有排第一的精准属性精准词：%s（%s）" % (top["keyword"], basis))
+    for path, title, highlight, skip in _title_targets(profile, listing):
+        if not isinstance(title, str):
+            continue  # The listing validator owns missing-field errors.
+        for word in core:
+            if not contains_phrase(title, word):
+                add("keyword_core_not_in_title", path, "核心词没有整词写进标题：" + word)
+        for shown, ids in _specs_in(title, displays, skip).items():
+            if not ids & planned:
+                add("keyword_title_spec_unplanned", path, "标题里的规格没有过规格关卡、也没在 title_plan.title_specs 登记：" + shown)
+        heavy = _specs_in(highlight, displays, skip)
+        if len(heavy) > 1:
+            add("keyword_highlight_specs", path.rsplit(".", 1)[0] + ".item_highlight" if "." in path else "item_highlight",
+                "Item Highlight 写了 %d 个规格（%s），建议最多 1 个，把位置留给用途、人群和场景" % (len(heavy), "、".join(sorted(heavy))), "warning")
+    return issues
+
+
+def check_usage(profile, decisions, title_keywords=None, qa=None, listing=None, product_input=None, raw=None):
     issues = []
     def add(code, path, message):
         issues.append(dict(code=code, path=path, message=message, severity="error"))
@@ -628,6 +846,8 @@ def check_usage(profile, decisions, title_keywords=None, qa=None, listing=None):
                 # not a new search-intent claim (cat door vs cat door corner).
                 if any(not any(a <= start and end <= b and (a < start or end < b) for a, b in allowed_spans) for start, end in spans):
                     add("keyword_search_terms_quarantine", str(target) + ".search_terms", "后台词出现暂缓、剔除或其他子体的完整词组：" + item["keyword"])
+    if isinstance(title_keywords, dict):
+        issues.extend(check_title_plan(profile, by_word, title_keywords, listing, product_input, raw))
     return issues
 
 
@@ -803,7 +1023,8 @@ def check_run(run, require_exports=True, downstream=True):
             if downstream:
                 if before["07_listing.json"] is not None and before["05_title_keywords.json"] is None:
                     result["issues"].append(dict(code="keyword_placement_missing", path="05_title_keywords.json", message="已有 Listing 但缺少候选及实际投放计划", severity="incomplete"))
-                result["issues"].extend(check_usage(profile, decisions, *[read_json(run / name, required=False) for name in DOWNSTREAM]))
+                result["issues"].extend(check_usage(profile, decisions, *[read_json(run / name, required=False) for name in DOWNSTREAM],
+                                                    product_input=read_json(run / INPUT, required=False), raw=raw))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         return status_result([dict(code="keyword_data_invalid", path=str(run), message="筛词数据格式无效：" + type(error).__name__, severity="error")], fingerprints=before)
     if before != fingerprints(run, names):

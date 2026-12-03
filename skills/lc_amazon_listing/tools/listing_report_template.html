@@ -568,7 +568,8 @@ function render(){
   const filteredCount=kwFiltered?kwFiltered.length:(kwTagged?kwTagged.length:0);
   const highCount=kwTagged?kwTagged.filter(k=>k.label==='high'&&k.origin!=='product').length:0;
   const tk0=titleKw&&titleKw.title_keywords?titleKw.title_keywords:{};
-  const titleCount=((tk0.high||[]).length)+((tk0.relevant||[]).length);
+  const titlePlan=titleKw&&titleKw.title_plan&&typeof titleKw.title_plan==='object'?titleKw.title_plan:null;
+  const titleCount=titlePlan&&Array.isArray(titlePlan.core_keywords)?titlePlan.core_keywords.length:((tk0.high||[]).length)+((tk0.relevant||[]).length);
 
   const stages=[
     {num:rawCount,label:'原始词',cls:''},
@@ -672,7 +673,13 @@ function render(){
   if(titleKw&&titleKw.title_keywords){
     const tk=titleKw.title_keywords;
     document.getElementById('titleKeywords').innerHTML=
-      `<div class="tag-group-label">高相关核心词</div>`+
+      (titlePlan?`<div class="tag-group-label">标题核心词（必须整词写进标题）</div>`+
+        ((titlePlan.core_keywords||[]).map(k=>`<span class="tag tag-high">${esc(k)}</span>`).join('')||'<span class="empty-note">无</span>')+
+        `<div class="tag-group-label">主卖点（精准属性词）</div>`+
+        (((titlePlan.primary_attribute&&titlePlan.primary_attribute.terms)||[]).map(k=>`<span class="tag tag-high">${esc(k)}</span>`).join('')||'<span class="empty-note">无</span>')+
+        `<div class="tag-group-label">标题里的规格</div>`+
+        ((titlePlan.title_specs||[]).map(s=>`<span class="tag tag-relevant">${esc(s&&s.measurement_id)}（${esc(({searched:'买家带着搜',identity:'品名的一部分',user:'用户要求'})[s&&s.basis]||(s&&s.basis))}）</span>`).join('')||'<span class="empty-note">不写规格</span>'):'')+
+      `<div class="tag-group-label">高相关词（买家问题请求词）</div>`+
       ((tk.high||[]).map(k=>`<span class="tag tag-high">${esc(k)}</span>`).join('')||'<span class="empty-note">无</span>')+
       `<div class="tag-group-label">泛词补充</div>`+
       ((tk.relevant||[]).map(k=>`<span class="tag tag-relevant">${esc(k)}</span>`).join('')||'<span class="empty-note">无</span>');

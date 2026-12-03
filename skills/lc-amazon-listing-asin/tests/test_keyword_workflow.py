@@ -17,7 +17,7 @@ from test_render_listing import renderer, ScriptCollector
 
 def completed_run(root):
     profile, listing, qa = single_fixture()
-    _, ledger = make_run(root, profile, ['Pen Holder', 'stationery organizer', 'iron pen holder', 'electronic pet flap'])
+    _, ledger = make_run(root, profile, ['Pen Holder', 'stationery organizer', 'iron pen holder', 'electronic pet flap', 'stainless steel pen holder'])
     for record in k.all_records(ledger):
         record.update(query_intent='寻找桌面文具收纳用品', reason='测试产品身份为笔筒，支持书写工具收纳意图。',
                       evidence='synthetic product_identity and specification', intent_group='writing-tool-storage')
@@ -31,7 +31,10 @@ def completed_run(root):
     write(root,'07_listing.json',listing);write(root,'06_qa.json',qa)
     write(root,'05_title_keywords.json',{'title_keywords':{'high':['Pen Holder'],'relevant':['stationery organizer']},
           'protected_terms':['Pen Holder'],'placement_plan':[{'keyword':'Pen Holder','target_field':'title','applies_to':['all'],'reason':'Preserve product identity'},
-          {'keyword':'stationery organizer','target_field':'search_terms','applies_to':['all'],'reason':'Related storage synonym'}]})
+          {'keyword':'stationery organizer','target_field':'search_terms','applies_to':['all'],'reason':'Related storage synonym'}],
+          'title_plan':{'primary_attribute':{'terms':['stainless steel'],'fact_ids':['material'],'source':'model','reason':'304 不锈钢是本品最主要的卖点'},
+                        'product_name_terms':['Pen Holder'],'core_keywords':['stainless steel pen holder'],'spec_policy':'auto','title_specs':[],
+                        'purchase_reason':'桌面文具收纳','reason':'带主卖点的精准属性精准词只有 stainless steel pen holder'}})
     review=quality.make_review_template(root/k.PROFILE,root/'07_listing.json',root/'06_qa.json')
     for record in review['records']:
         record.update(status='pass',evidence='Explicit synthetic test review against supplied pen-holder fixture; not a real product certification.')

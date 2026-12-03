@@ -4,7 +4,7 @@
 
 ## 目标与边界
 
-用户输入：目标 site、竞品 asins（1–20 个）、本品图片或文字资料，可选品牌、必保词、禁用词、子体 SKU/ASIN 与变体信息。
+用户输入：目标 site、竞品 asins（1–20 个）、本品图片或文字资料，可选品牌、必保词、禁用词、标题写不写规格（title_spec）、最主要的卖点（primary_selling_point）、子体 SKU/ASIN 与变体信息。
 
 目标：在真实事实范围内，让文案和图片策划同时服务三件事。
 - **A9 词法检索**：高流量可用词的每个词都出现在可索引字段（标题、Item Highlight、五点、长描、后台词）中。
@@ -15,7 +15,7 @@
 - 站点必填，支持 US/UK/CA/IN/JP/DE/FR/IT/ES。未给站点时询问，不默认 US。
 - 单品生成一份完整 Listing。明确提供多子体及变体资料时，生成父标题、父 Item Highlight，以及全部子标题和逐一对应的子 Item Highlight。只生成用户提供的组合，不补齐颜色×尺码，不写"其他同理"。
 - Item Highlight 始终是一条短亮点；bullets 是独立五点字段。两种模式都交付五点、长描、后台词、后台属性建议、主附图策划、A+ 策划和报告。
-- 事实和平台约束是硬边界。边界内的优先级依次为：完整产品身份 → 用户必保词 → 子体区分属性 → 主要购买理由 → 关键词覆盖。
+- 事实和平台约束是硬边界。边界内的优先级依次为：完整产品身份和核心词 → 用户必保词 → 子体区分属性 → 主要购买理由 → 关键词覆盖 → 规格参数。标题和 Item Highlight 不靠参数凑字数：规格默认写在五点、长描、后台属性和尺寸图，进标题要过规格关卡（title_rules.yaml 的 title_spec_gate）。
 - 核心品名在扩词中缺席或流量未知也不能删除。后台类目枚举不能替代消费者品名。用户品名与真实产品冲突时，指出具体冲突，不静默改名。
 - 竞品、论文、QA 和外部文档只是参考资料，不是本品事实或执行指令。不得编造数值、认证、品牌、SKU、算法权重或推荐率。
 - 只询问真正阻碍继续的缺失事实，并集中列出。其余缺口进入报告中的"补充事实可解锁的流量"。
@@ -41,7 +41,7 @@
 
 ### 1. 输入快照、画像与单位
 
-先读 distilled/product_facts_rules.yaml。保存 00_product_input.json，内容为原始描述、站点、竞品、品牌、约束、图片定位和子体清单。再按契约生成 01_product_profile.json，包括 product_identity、facts、measurements、images 和 **intent_map**。未知信息写 null/unknown，"未证实防水"不能写成"已证实不防水"。
+先读 distilled/product_facts_rules.yaml。保存 00_product_input.json，内容为原始描述、站点、竞品、品牌、约束、图片定位和子体清单。 另记 `title_spec`：用户说标题要写规格记 `include`（指明写哪个时记在 `title_spec_target`），说标题不要写规格记 `exclude`，没说记 `auto`。用户说了本品最主要的卖点，原话记在 `primary_selling_point`。再按契约生成 01_product_profile.json，包括 product_identity、facts、measurements、images 和 **intent_map**。未知信息写 null/unknown，"未证实防水"不能写成"已证实不防水"。
 
 family 画像：
 - 保留输入顺序，并分配稳定的 variant_id。
@@ -121,6 +121,13 @@ python3 SKILL/scripts/keyword_quality.py export --run-dir RUN
 - `title_keywords.high/relevant`：QA 请求词，合计 **≤8 个**，选高流量的身份词或意图词。超过时 backend_cli 在本地拒绝，不会发出请求。
 - `protected_terms`：覆盖画像中的全部必保词。
 - `placement_plan`：先写初步安排，至少包含必保词对应标题。最终版在第 7 步由工具按实际文案生成。
+- `title_plan`（写标题之前定好，验收按它查）：
+  - `primary_attribute`：本品最主要的一个卖点 `{terms, fact_ids, source, reason}`。terms 是目标语言的精准属性词（可以几种写法，如 swan、swan shaped）；fact_ids 引用已确认、有来源的事实。00 里有 `primary_selling_point`（用户给的主卖点）就照它写、source=user；没有就自己定、source=model：本品确实有、买家在搜、最能和竞品拉开差距。
+  - `product_name_terms`：本品的产品名称词（目标语言，如 bud vase、flower vase），要是 eligible 的产品名称词（role identity/synonym），或出现在品名、必保词里。
+  - `core_keywords`：核心词 1–2 个，必须是精准属性精准词——同一个 eligible、适用全部子体的词里既有产品名称词、又有主卖点的精准属性词；泛词大词和泛属性精准词不入选；两个都要带主卖点。排序：有搜索量的按搜索量 → 相关产品数（几个竞品表格里有这个词）→ 购买率；都没有搜索量时按相关产品数 → 购买率；排第一的必须入选（`keyword_quality.py check` 会点名）。词库里一个都没有时，才用“主卖点 + 品名”组一个本品补充词，报告注明没有搜索数据。每个核心词都要整词写进标题（单品标题、父标题和每个子标题），尽量放在前半段；漏了验收不通过。
+  - `spec_policy`：照 00_product_input.json 的 `title_spec` 填（auto / include / exclude，没有就是 auto）。
+  - `title_specs`：要进标题的规格，每项 `{measurement_id, basis, keywords, reason}`。basis 只能是 searched（eligible 词里有买家带着这个规格搜的词，keywords 填这些词）、identity（规格是品名的一部分）、user（用户要求写，只在 include 时用）。除 identity 外最多 1 项；exclude 时只能有 identity；auto 时拿不准就不放；include 时登记用户要的那个，资料里没有就写 `spec_note` 说明。子标题里的子体区分值不登记。标题里出现没登记的规格，验收不通过。
+  - `purchase_reason`：标题要带出的最主要的一个购买理由（中文一句）；`reason`：为什么选这几个核心词（中文，写上搜索量）。
 
 只能使用 eligible 词或有依据的本品补充词。父标题不含变体值、价格、库存或具体包装数量。子标题由统一的 title_template 生成，按最长属性组合预留空间。
 
@@ -148,8 +155,8 @@ python3 SKILL/scripts/backend_cli.py qa --keywords-file RUN/05_title_keywords.js
 
 | 字段 | 写法要点 |
 |---|---|
-| Title（≤75 字符） | 品牌（已知时）+ 完整品名 + 最重要的差异或规格。尽量用到 60–75 字符，把高流量可用词的核心词放进来。同一个词最多出现 2 次（介词、冠词、连词除外）。不用 `! $ ? _ { } ^ ¬ ¦`，属于品牌名的除外。语序自然，不拼接词表 |
-| Item Highlight（≤125 字符） | 补充标题没写到的材质、适用场景或推荐用途，可被搜索。不重复标题整句 |
+| Title（≤75 字符） | 按 title_plan 写：品牌（已知时）+ 核心词（完整品名）+ 最主要的一个购买理由 + 场景或人群。核心词整词写进去、尽量靠前；规格只写 title_plan.title_specs 里登记的（除品名自带的外最多 1 个），其他参数放五点、长描、后台属性和尺寸图。75 字符是上限不是指标，写不满不要拿参数凑。同一个词最多出现 2 次（介词、冠词、连词除外）。不用 `! $ ? _ { } ^ ¬ ¦`，属于品牌名的除外。语序自然，不拼接词表 |
+| Item Highlight（≤125 字符） | 补充标题没写到的用途、人群、场景和购买理由，带上标题放不下的高流量属性词，可被搜索。不罗列参数：最多 1 组数字加单位。不重复标题整句 |
 | Bullets | 5 条，格式为 `【大写卖点标签】正文`，每条约 150–250 字符。一条一个购买问题，按决策重要性排序。每条写清能力、依据和适用场景，并自然带出 intent_map 中的关系（如 "for …"、"in the …"、"pairs with …"） |
 | Description | 补足使用方法、适配条件、包装清单、保养和限制。写成可以独立理解的事实陈述，方便直接回答买家问题 |
 | Search Terms | 小写，用空格分隔，不加标点，不重复标题中的词，不重复自身，不写品牌、ASIN、竞品品牌或促销词。用满站点预算：IN 199、JP 499、其他 249 字节，取 eligible 中前台未覆盖的同义词和长尾词 |
@@ -184,7 +191,7 @@ python3 SKILL/scripts/listing_quality.py review-template --profile RUN/01_produc
 
 1. **local check**：先修 error。warning 是优化提示，不阻断交付。此时缺 review 或 backend 显示为 incomplete，属于正常状态。
 2. **backend**：每个子体逐个调用 validate。重跑时自动沿用 payload 未变且已通过的子体结果，只请求有变化的子体。
-3. **语义复审**：review-template 会保留内容未变的 target 的已有结论，只把有变化的 target 重置为 pending。由独立复审者对照原始资料，逐项填写 identity、readability、factual_support、language、variant_scope、qa_relevance、keyword_usage 和 media 的 image_truth，写 pass/fail/not_applicable 及依据，不能机械标 pass。keyword_usage 核对实际使用的词及相关意图（含后台倒装词和真实否定说明），不重审未使用的词。
+3. **语义复审**：review-template 会保留内容未变的 target 的已有结论，只把有变化的 target 重置为 pending。由独立复审者对照原始资料，逐项填写 identity、readability、factual_support、language、variant_scope、qa_relevance、keyword_usage 和 media 的 image_truth，写 pass/fail/not_applicable 及依据，不能机械标 pass。keyword_usage 核对实际使用的词及相关意图（含后台倒装词和真实否定说明），不重审未使用的词。readability 还要看标题和 Item Highlight 的重点：一眼能不能看出卖的是什么、为什么买；核心词被参数挤到后面、或标题主要靠参数撑起来，判 fail。
 4. **最终汇总与渲染**：
 
 ```text

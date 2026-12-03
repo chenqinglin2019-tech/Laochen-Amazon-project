@@ -270,7 +270,7 @@ class KeywordImportTests(unittest.TestCase):
             check_args += ["--" + flag, str(self.root / name)]
         self.assertEqual(subprocess.run(check_args, capture_output=True).returncode, 0)
         (self.root / k.RAW).unlink(); (self.root / k.DECISIONS).unlink()
-        path = self.table([["Keyword", "Monthly Searches"], ["Pen Holder", ""], ["stationery organizer", 0], ["iron pen holder", ""], ["electronic pet flap", 2]])
+        path = self.table([["Keyword", "Monthly Searches"], ["Pen Holder", ""], ["stationery organizer", 0], ["iron pen holder", ""], ["electronic pet flap", 2], ["stainless steel pen holder", ""]])
         self.assertEqual(self.invoke("--files", str(path), "--site", "US", "--run-dir", str(self.root))[0], 0)
         ledger = k.prepare(self.root)
         for record in k.all_records(ledger):
