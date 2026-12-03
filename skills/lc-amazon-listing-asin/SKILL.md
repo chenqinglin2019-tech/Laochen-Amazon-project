@@ -13,7 +13,7 @@ description: 输入目标站点、竞品 ASIN 和真实产品资料，生成兼�
 2. 扩词加 `--reuse-days 7`；筛词读 03_keyword_view.tsv，用意图组判定 + `keyword_quality.py apply` 填逐词账本，再 check/export。三类词池与全部校验不变，不做剔除词二轮复核。
 3. US 公制自动换成 in/ft、oz/lb、fl oz/gal；按英尺销售的品类设 `preferred_unit`。
 4. QA 请求词 ≤8 个；非 US 跳过 qa，但仍完成问答覆盖矩阵。
-5. 文案：标题 ≤75 字符并尽量用满，Highlight ≤125，五点每条约 150–250 字符，后台词按站点字节预算用满且不重复标题词，另给后台属性建议。写完跑一次 `keyword_quality.py coverage`，最多改进一轮，再用 `--write-placement` 生成实际投放计划。
+5. 文案：标题 ≤75 字符，先写 1–2 个核心词（带主卖点的精准属性精准词）和最主要的购买理由，规格默认不进标题、不拿参数凑字数，Highlight ≤125，五点每条约 150–250 字符，后台词按站点字节预算用满且不重复标题词，另给后台属性建议。写完跑一次 `keyword_quality.py coverage`，最多改进一轮，再用 `--write-placement` 生成实际投放计划。
 6. 图片：单品/系列共用 1 主图＋6 附图＋至少 5 张 A+ 图片；系列另出逐子体方案（外观相同且仅尺寸/数量不同时仅主图独立）。
 7. 验收顺序：local check → backend（自动复用未变子体）→ review-template（保留未变 target 的结论）→ 语义复审 → 最终 check → render。全局最多修复 2 轮。
 8. 固定交付 07_listing.md、07_listing.json、report.html；HTML 沿用七章节版式。

@@ -16,7 +16,7 @@ rules:
 - id: highlight_purchase_reason
   type: editorial
   source_id: amazon_title_2026
-  prompt_fragment: 写标题没写到的已确认材质、结构、适配范围或使用场景，优先带上 intent_map 中最重要的用途或人群表达，以及标题放不下的高流量 eligible 词。不重复标题整句。
+  prompt_fragment: 先写标题没写到的用途、人群、场景和购买理由，优先带上 intent_map 中最重要的用途或人群表达，以及标题放不下的高流量 eligible 词（属性词、场景词）。材质、结构、适配范围有助于购买判断时可以写，但不罗列参数：最多 1 组数字加单位（多了验收会提醒）。不重复标题整句。
 - id: highlight_parent_scope
   type: required
   source_id: user_family_rules
@@ -24,4 +24,4 @@ rules:
 - id: highlight_variant_scope
   type: required
   source_id: user_family_rules
-  prompt_fragment: 每个子体单独一条 Highlight，只含本子体的有效事实与参数。仅颜色不同时可以主体相同，不编造性能或人群差异。
+  prompt_fragment: 每个子体单独一条 Highlight，只含本子体的有效事实；参数同样最多 1 组，不把子体规格全部堆进来。仅颜色不同时可以主体相同，不编造性能或人群差异。

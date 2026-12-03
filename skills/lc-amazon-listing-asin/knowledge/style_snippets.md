@@ -36,8 +36,21 @@
 
 ## US 单品
 
-**Title（73 字符）**
-`Swan Glass Bud Vase, 6 in Clear Single Flower Vase for Shelf, Desk, Table`
+**title_plan（05_title_keywords.json，写标题之前定）**
+
+```json
+{"primary_attribute": {"terms": ["swan"], "fact_ids": ["identity"], "source": "model",
+                       "reason": "天鹅造型是本品和普通小花瓶最大的区别，词库里也有人搜 swan bud vase"},
+ "product_name_terms": ["bud vase", "flower vase"],
+ "core_keywords": ["swan bud vase"], "spec_policy": "auto", "title_specs": [],
+ "purchase_reason": "天鹅造型，插一枝花放在书架、书桌上就是个小摆件",
+ "reason": "带主卖点 swan 的精准词里 swan bud vase 搜索量最高（示例 1,900）；bud vase（示例 12,000）是泛词大词，不当核心词，但包含在核心词里；高度 6 in 没有买家带着搜，不进标题"}
+```
+
+**Title（71 字符）**
+`Swan Bud Vase, Clear Glass Single Flower Vase for Shelf, Desk and Table`
+
+核心词 swan bud vase 整词写在最前面，泛词大词 bud vase 也就在标题里了；高度 6 in 写在五点 2、长描和后台属性 item_height 里。
 
 **Item Highlight（≤125）**
 `Holds one fresh or dried stem; gift-boxed for housewarming or Mother's Day`
@@ -79,6 +92,16 @@
 ## 反例（都会被检查或复审拦下）
 
 - `Swan Vase!! Best Vase Vase Vase for Flowers`：含禁用字符；同一个词超过 2 次；用了主观词。
+- `Swan Glass Vase 6 in x 3 in, 15 cm Tall, 0.4 lb, Clear Flower Holder`：拿参数凑标题，挤掉了核心词 swan bud vase 和用途；这些尺寸没有买家带着搜，应写在五点、长描和后台属性。验收会因为核心词不在标题、规格没登记而不通过。
+- Item Highlight `6 in tall, 3 in wide, 0.4 lb, 15 cm, holds 1 stem`：罗列参数，没说用途、人群和场景。
+- 核心词选 `bud vase`（只有品名的泛词大词）或 `small bud vase`（品名 + 泛属性）：不带主卖点 swan，验收不通过。
 - 后台词 `Swan Glass Bud Vase, Clear`：重复了标题中的词；含大写和标点。
 - `Fits all flowers, unbreakable`：没有事实依据。
 - 五点只写 `【CARE】Hand wash.`：浪费可索引空间，也没回答买家问题。
+
+## 规格该进标题的情况（对照）
+
+- 线缆、软管、延长线：买家搜 `6 ft usb c cable`、`10 ft extension cord`，长度本身就是选购条件，basis=searched，例如 `... USB C Cable 6 ft, Fast Charging ...`。
+- 床品尺码 Queen、King，接口 USB-C：是品名的一部分，basis=identity，不占 1 个的名额。
+- 同一系列靠尺寸、容量区分的子体（如 20 oz、30 oz）：子标题里的区分值照 title_template 写，不登记、不占名额。
+- 用户说"标题要写容量"：basis=user 写 1 个；用户说"标题不要写规格"：只保留 identity。
