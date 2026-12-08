@@ -1,4 +1,4 @@
-"""Browser-first collection and the local corroboration gate for CLI 1.0.4."""
+"""Browser-first collection and the local corroboration gate for CLI 1.0.4 (Skill 1.0.5)."""
 
 import argparse
 import datetime as dt
@@ -20,6 +20,10 @@ from pathlib import Path
 
 IMAGE_LIMIT = 20 * 1024 * 1024
 IMAGE_HOSTS = {"m.media-amazon.com", "images-na.ssl-images-amazon.com", "images.amazon.com"}
+# 1.0.5: image search providers reject images over 10 MB; fine-line designs need sharp images (provider advice).
+PROVIDER_IMAGE_LIMIT = 10 * 1024 * 1024
+LOW_RES_EDGE = 1000
+AMAZON_IMAGE_ID = re.compile(r"^/images/(?:W/[^/]+/images/)?I/([A-Za-z0-9+%-]+)(?:\.[^/]*)?\.(?:jpg|jpeg|png|webp|gif)$")
 ASIN_PATTERN = re.compile(r"[A-Z0-9]{10}")
 REVIEW_REFS = {
     "identifier_binding": {"/asin", "/marketplace", "input-metadata/browser-capture.json#/selected_asin"},
@@ -70,7 +74,28 @@ def sha_file(path):
     return digest.hexdigest()
 
 
+def windows_node_shim(command):
+    """Windows: npm installs opencli as a .cmd batch file; cmd.exe cuts multi-line arguments (the page script)
+    at the first newline. Run the shim's JavaScript entry with node directly; arguments are passed unchanged."""
+    if os.name != "nt" or not command or not str(command[0]).lower().endswith((".cmd", ".bat")):
+        return command
+    shim = Path(command[0])
+    try:
+        found = re.search(r'"%dp0%\\([^"%]+\.[cm]?js)"', shim.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return command
+    if not found:
+        return command
+    script = shim.parent / found.group(1)
+    node = shim.parent / "node.exe"
+    node = str(node) if node.is_file() else shutil.which("node")
+    if not node or not script.is_file():
+        return command
+    return [node, str(script), *command[1:]]
+
+
 def run(command, timeout=20, *, browser=False):
+    command = windows_node_shim(command)
     env = os.environ.copy()
     if browser:
         for key in ("LAOCHEN_BACKEND_TOKEN", "SERPER_API_KEY"):
@@ -299,7 +324,9 @@ def browser_capture(url, asin, args):
         data, session, major = capture_chrome(opencli, url, asin, args.chrome_session)
         return data, "chrome_opencli", session, lambda: chrome_result(opencli, major, session, "close") is not False
     if chrome or args.chrome_session:
-        raise Halt("OPENCLI_SETUP_REQUIRED", "检测到 Chrome，请启动 Chrome 并连接 OpenCLI Browser Bridge。")
+        raise Halt("OPENCLI_SETUP_REQUIRED", "检测到 Chrome，请启动 Chrome 并连接 OpenCLI Browser Bridge。"
+                   "也可以由用户明确选择改用云端商品资料（原命令加 --route cloud）。",
+                   alternatives=["connect_opencli", "route_cloud_with_user_consent"])
     if ego_error:
         raise ego_error
     if ego_installed():
@@ -320,9 +347,80 @@ class ImageRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def hd_image_url(url):
+    """Same Amazon image at the 1500 px detail-page size (what data-old-hires usually is); '' when not an Amazon image."""
+    if not url or not trusted_image(url):
+        return ""
+    found = AMAZON_IMAGE_ID.match(urllib.parse.urlsplit(url).path)
+    return f"https://m.media-amazon.com/images/I/{found.group(1)}._AC_SL1500_.jpg" if found else ""
+
+
+def image_size(path):
+    """(width, height) from the file header for JPEG / PNG / GIF / WebP; None when unknown. Standard library only."""
+    with Path(path).open("rb") as stream:
+        head = stream.read(64 * 1024)
+    if head[:8] == b"\x89PNG\r\n\x1a\n" and len(head) >= 24:
+        return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    if head[:6] in (b"GIF87a", b"GIF89a") and len(head) >= 10:
+        return int.from_bytes(head[6:8], "little"), int.from_bytes(head[8:10], "little")
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP" and len(head) >= 30:
+        kind = head[12:16]
+        if kind == b"VP8X":
+            return 1 + int.from_bytes(head[24:27], "little"), 1 + int.from_bytes(head[27:30], "little")
+        if kind == b"VP8 ":
+            return int.from_bytes(head[26:28], "little") & 0x3FFF, int.from_bytes(head[28:30], "little") & 0x3FFF
+        if kind == b"VP8L":
+            bits = int.from_bytes(head[21:25], "little")
+            return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    if head[:2] == b"\xff\xd8":
+        with Path(path).open("rb") as stream:
+            data = stream.read(IMAGE_LIMIT)
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+                i += 1 if marker == 0xFF else 2
+                continue
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                return int.from_bytes(data[i + 7:i + 9], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+            i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    return None
+
+
+def main_image_report(task_dir):
+    """Pixel size of the frozen main image and warnings. Never blocks: the Agent tells the user and offers a sharper image."""
+    task = Path(task_dir).resolve()
+    facts = json_file(task / "02_product_facts.json")
+    image = next((item for item in facts.get("images", []) if item.get("role") == "main"), None)
+    if not image:
+        return {"main_image": None, "warnings": [{"code": "MAIN_IMAGE_MISSING", "message": "任务里没有冻结主图。"}]}
+    path = task / image["path"]
+    size = image_size(path)
+    report = {"path": image["path"], "bytes": path.stat().st_size,
+              "width": size[0] if size else None, "height": size[1] if size else None}
+    warnings = []
+    if not size:
+        warnings.append({"code": "MAIN_IMAGE_SIZE_UNKNOWN", "message": "读不出主图尺寸，请实际打开主图确认是否清晰。"})
+    elif max(size) < LOW_RES_EDGE:
+        warnings.append({"code": "MAIN_IMAGE_LOW_RES", "message":
+                         f"主图只有 {size[0]}×{size[1]}，最长边不到 {LOW_RES_EDGE}。外观、图形、版权图搜在图不清楚时明显不准；"
+                         "细纹、镂空、网格、雕花类商品尤其要高清图。请用户补一张最长边 1500 以上的清晰原图后重新采集。"})
+    if report["bytes"] > PROVIDER_IMAGE_LIMIT:
+        warnings.append({"code": "MAIN_IMAGE_OVER_10MB", "message": "主图超过 10 MB，图搜服务会拒收。请换一张 10 MB 以内的清晰图。"})
+    return {"main_image": report, "warnings": warnings}
+
+
 def download_main(url, directory):
     if not url or not trusted_image(url):
         return None
+    hd = hd_image_url(url)
+    if hd and hd != url:
+        found = download_main(hd, directory)
+        if found:
+            return found
     opener = urllib.request.build_opener(ImageRedirect())
     try:
         with opener.open(url, timeout=12) as reply:
@@ -385,7 +483,7 @@ def freeze(args, output, asin, data, provider):
         facts = json_file(staged / "02_product_facts.json")
         frozen = next(image for image in facts["images"] if image["role"] == "main")
         evidence = {key: value for key, value in data.items() if key in FIELD_LIMITS or key in ("materials", "bullet_points")}
-        browser_url = data.get("main_image") or ""
+        browser_url = (main or {}).get("public_url") or data.get("main_image") or ""
         capture = {
             "schema_version": "0.1", "provider": provider, "task_id": args.task_id, "marketplace": "US",
             "requested_asin": asin, "selected_asin": data["selected_asin"], "product_url": final_url,
@@ -414,11 +512,10 @@ def collection(args):
     if lookup.get("marketplace") != "US" or not ASIN_PATTERN.fullmatch(asin):
         raise Halt("US_ASIN_REQUIRED", "只接受一个有效的美国站 ASIN 或商品链接。")
     url = f"https://www.amazon.com/dp/{asin}"
-    picked = browser_capture(url, asin, args)
+    picked = None if args.route == "cloud" else browser_capture(url, asin, args)
     if not picked:
-        data = cli_call(args, "collect-product", *flags, "--input-mode", "asin_lookup",
-                        "--config", args.config, "--task-id", args.task_id, "--output-dir", output, timeout=120)
-        return {"route": "sellersprite", "task_dir": str(output), "collection": data}
+        data = cloud_collect(args, flags, output)
+        return {"route": "sellersprite", "task_dir": str(output), "collection": data, **main_image_report(output)}
     data, provider, session, close = picked
     try:
         freeze(args, output, asin, data, provider)
@@ -429,7 +526,44 @@ def collection(args):
         clean = close()
     except (OSError, subprocess.TimeoutExpired, Halt):
         clean = False
-    return {"route": provider, "task_dir": str(output), "capture": CAPTURE_REF, "session_closed": clean}
+    return {"route": provider, "task_dir": str(output), "capture": CAPTURE_REF, "session_closed": clean,
+            **main_image_report(output)}
+
+
+def cloud_collect(args, flags, output):
+    """Cloud product detail through the original CLI. 1.0.5 keeps the CLI's error text and tells apart
+    'not found' (HTTP 404: do not retry) from 'busy' (429 / 5xx / timeout: wait and retry once)."""
+    result = run([args.cli, "collect-product", *map(str, flags), "--input-mode", "asin_lookup", "--config", args.config,
+                  "--task-id", args.task_id, "--output-dir", str(output)], 120)
+    try:
+        data = json.loads(result.stdout)
+    except ValueError as exc:
+        raise Halt("CLI_OUTPUT_INVALID", "无法读取 collect-product 的 JSON 结果。") from exc
+    if not result.returncode and data.get("status") == "ready":
+        return data
+    code = data.get("reason_code") or "CLI_FAILED"
+    error = str(data.get("error") or "")
+    status = re.search(r"cloud HTTP (\d{3})", error)
+    status = int(status.group(1)) if status else None
+    context = {"cli_reason_code": code, "http_status": status, "missing_fields": data.get("missing_fields", [])}
+    if code == "PRODUCT_DETAIL_UNAVAILABLE" and status == 404:
+        raise Halt("CLOUD_PRODUCT_NOT_FOUND", "云端（卖家精灵档案和亚马逊实时页）都查不到这个商品。不要重试：请核对 ASIN 是否美国站在售；"
+                   "或改用浏览器采集（EGO / Chrome + OpenCLI），或请用户提供标题、至少一条卖点、描述和清晰主图走人工资料。",
+                   next_step="check_asin_then_browser_or_manual", **context)
+    if code == "PRODUCT_DETAIL_UNAVAILABLE" and (status in (429, 502, 503, 504) or status is None
+                                                 and re.search(r"deadline|timeout|timed out|connection", error, re.I)):
+        raise Halt("CLOUD_PRODUCT_BUSY", "云端取商品资料暂时不可用。等 1–2 分钟用同一条命令再试一次；"
+                   "仍失败就改用浏览器采集或人工资料。", retry_after_seconds=90, next_step="retry_once_then_browser_or_manual",
+                   **context)
+    if code == "PRODUCT_DETAIL_NOT_ALLOWED":
+        raise Halt(code, "云端拒绝取商品资料：老陈 Token 无效或没有开通本技能。请先重新运行 auth-check。", **context)
+    if code in ("SELLERSPRITE_PRODUCT_NOT_FOUND", "SELLERSPRITE_MAIN_IMAGE_REQUIRED"):
+        raise Halt(code, "云端资料缺标题或主图。请改用浏览器采集，或请用户补充缺的资料（主图要清晰原图）走人工资料。", **context)
+    raise Halt(code, "collect-product 未通过。", cli_error=error[:300], **context)
+
+
+def check_image(args):
+    return {"task_dir": str(Path(args.task_dir).resolve()), **main_image_report(args.task_dir)}
 
 
 def timestamp(value):
@@ -546,6 +680,10 @@ def parser():
     resume = collect.add_mutually_exclusive_group()
     resume.add_argument("--ego-space", type=int)
     resume.add_argument("--chrome-session")
+    collect.add_argument("--route", choices=["auto", "cloud"], default="auto",
+                         help="cloud: skip browsers and use the cloud product detail (only when the user chose it)")
+    image = sub.add_parser("check-image")
+    image.add_argument("--task-dir", required=True)
     context = sub.add_parser("review-context")
     init = sub.add_parser("init-browser-task")
     for command in (context, init):
@@ -560,7 +698,9 @@ def main():
     try:
         if getattr(args, "chrome_session", None) and not re.fullmatch(r"ipr-product-[0-9a-f]{32}", args.chrome_session):
             raise Halt("CHROME_SESSION_INVALID", "只能续采本流程创建的 Chrome 会话。")
-        operation = {"collect": collection, "review-context": review_context,
+        if getattr(args, "route", "auto") == "cloud" and (args.chrome_session or args.ego_space):
+            raise Halt("ROUTE_CONFLICT", "续采浏览器会话时不能同时选择云端资料。")
+        operation = {"collect": collection, "review-context": review_context, "check-image": check_image,
                      "init-browser-task": init_browser_task}[args.operation]
         result = operation(args)
         print(json.dumps({"status": "ready", **result}, ensure_ascii=True))

@@ -54,7 +54,21 @@ python3 <skill-dir>/tools/browser/product_capture.py collect --cli <IPR_CLI> --c
 
 1. 优先通过 EGO 在用户的浏览器创建专用 TaskSpace，只操作该空间内的商品页。工具无法建立空间时可使用已就绪的 Chrome + OpenCLI。
 2. Chrome 使用已连接的 Browser Bridge 和独立会话。导航超时、返回错误或标签 ID 失效时，在**原会话**重新列出标签，只有唯一商品标签匹配请求的 ASIN 才读取其当前 ID。页面选中的子 ASIN 也须匹配。等待超时后保留会话，先核实页面状态，再用原命令加 `--chrome-session <返回的会话名>` 续采。
-3. 两端均未检测到浏览器或桥接能力时，脚本返回 `route=sellersprite` 并由原 CLI 取得详情。装有浏览器但组件未就绪时先修复组件。页面验证码、登录要求、图文不符或缺字段时先解决原问题。EGO 人工处理完成后，加 `--ego-space <返回的空间ID>` 继续。若服务器没有 Python，在确认无受支持的本机或已连接浏览器后，可直接运行原 `collect-product`。
+3. 两端均未检测到浏览器或桥接能力时，脚本返回 `route=sellersprite` 并由原 CLI 取得详情。装有浏览器但组件未就绪（`OPENCLI_SETUP_REQUIRED` / `EGO_SETUP_REQUIRED`）时，给用户两个选择：修好组件（资料最全，推荐），或明确同意改用云端资料——用户同意后原命令加 `--route cloud` 重跑。不得在用户未选择时自行加 `--route cloud`。页面验证码、登录要求、图文不符或缺字段时先解决原问题。EGO 人工处理完成后，加 `--ego-space <返回的空间ID>` 继续。若服务器没有 Python，在确认无受支持的本机或已连接浏览器后，可直接运行原 `collect-product`。
+
+云端资料说明：卖家精灵档案里没有的新品，云端会实时读取亚马逊商品页兜底。实时读取通常拿不到五点，只有一段卖点摘要；类目、长描述常为未知。这些缺口按 `unknown` 处理，必要时请用户补充。
+
+### 云端取资料失败怎么办
+
+| `reason_code` | 含义 | 下一步 |
+|---|---|---|
+| `CLOUD_PRODUCT_NOT_FOUND`（`http_status=404`） | 卖家精灵档案和亚马逊实时页都查不到 | **不要重试**。先请用户核对 ASIN 是否美国站在售；再改用浏览器采集，或请用户提供标题、至少一条卖点、长描述和清晰主图走 `manual_detail` |
+| `CLOUD_PRODUCT_BUSY`（429 / 5xx / 超时） | 云端暂时不可用 | 等 `retry_after_seconds`（约 90 秒）后用同一条命令重试**一次**；仍失败就改浏览器采集或人工资料 |
+| `PRODUCT_DETAIL_NOT_ALLOWED` | Token 无效或未开通 | 重新运行 `auth-check`，不要换 Token 硬试 |
+| `SELLERSPRITE_PRODUCT_NOT_FOUND` / `SELLERSPRITE_MAIN_IMAGE_REQUIRED` | 云端资料缺标题或主图 | 改浏览器采集，或只请用户补缺的项（主图要清晰原图） |
+| `ROUTE_CONFLICT` | 续采浏览器会话时又加了 `--route cloud` | 二选一重跑 |
+
+失败时任务目录不会被创建，重试或换路线可以沿用同一个 `--output-dir`。返回里的 `cli_reason_code` 是原 CLI 的代码，仅供排查。
 
 浏览器采集只使用请求商品页面和通过可信 Amazon 图片域下载的主图。主图无法下载时可使用用户补交的本地图片，核对后才能使用。页面五点或描述不完整时只请用户补必要信息。保留原始页面字段、采集方式、请求和选中的 ASIN、冻结主图相对路径及其 SHA-256 于 `input-metadata/browser-capture.json`。现有 CLI 用 `manual_detail` 冻结浏览器导入的数据，浏览器来源以这份采集记录为准。
 
@@ -152,8 +166,18 @@ CLI 使用既有算法生成 `input-metadata/product-corroboration.json`，不�
 - 显式图片保留调用者顺序、角色、排名、原文件名、可选公开 HTTPS URL、任务内副本、SHA-256。
 - `image_folder` 不递归；自然序 `1,2,10`；第一张当主图，其余为细节图。文件夹与显式列表同时存在时，文件夹优先。
 - `manual_detail` 冻结选中的本地主图。
-- 浏览器采集优先冻结当前变体在页面显示的可信 Amazon HTTPS 主图，用户提供的图片可以补充。
-- 云端 `asin_lookup` 优先 SellerSprite 第一张可信 Amazon HTTPS 主图；下不下来才退回用户给的本地主图并告警。
+- 浏览器采集优先冻结当前变体在页面显示的可信 Amazon HTTPS 主图，用户提供的图片可以补充。脚本先取同一张图的 1500 像素版本（`_AC_SL1500_`），取不到再用页面原地址。
+- 云端 `asin_lookup` 优先 SellerSprite 第一张可信 Amazon HTTPS 主图（云端已换成同一张图的 1500 像素版本）；下不下来才退回用户给的本地主图并告警。
+
+### 主图清晰度（1.0.5）
+
+外观专利、图形商标、版权图搜都拿冻结主图去比对，图不清楚结果会明显变差；细纹、镂空、网格、雕花、纹理类商品尤其如此（图搜服务方的提醒；实测同一商品用 600 像素图时，已知高风险外观专利从前几名掉到几十名以后）。
+
+- `collect` 成功后会返回 `main_image`（像素和字节数）和 `warnings`。人工资料路线采集后运行 `python3 <skill-dir>/tools/browser/product_capture.py check-image --task-dir <task-dir>` 得到同样的结果。
+- `MAIN_IMAGE_LOW_RES`（最长边不到 1000）：告诉用户主图偏小、会影响图搜准确度，请用户补一张最长边 1500 以上的清晰原图（不要截图、不要压缩图、不要本身就糊的图），用 `--product-json` 带上新图重新采集到新的任务目录。用户明确表示没有更清楚的图时可以继续，但在审阅和报告里写明“主图分辨率偏低，视觉比对置信度受限”。
+- `MAIN_IMAGE_OVER_10MB`：图搜服务拒收 10 MB 以上的图，请换一张 10 MB 以内的清晰图。
+- `MAIN_IMAGE_SIZE_UNKNOWN`：读不出尺寸，实际打开主图确认清晰后再继续。
+- 这些提醒不阻断流程，但要在进入付费的云端知识产权发现之前处理完。
 - Seller 图跳转不得离开受信任的 Amazon 图片 host。拒绝凭据、query string、fragment。
 - 文件必须是常规非符号链接、≤ 20 MiB、有效图片签名、解码尺寸有上限。
 

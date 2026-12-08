@@ -17,11 +17,11 @@ description: 对单个美国 Amazon 商品执行知识产权风险筛查。通�
 4. 先读环境变量 `SERPER_API_KEY`。对话、本轮会话附件或用户上传文件里出现 Key / 疑似 Serper Key 时，立刻注入当前会话环境变量后直接用，不要再问、不要要求改系统变量、不要要求重启 Agent。禁止写入 `config.json`、命令参数、任务目录，禁止回显。环境里没有、用户也没给，再问一次；用户说没有则跳过公开网页检索。
 5. 仅接受 `marketplace=US` / `amazon.com`。非 US 必须在上传图片或远程调用前停止。
 
-认证通过后，向用户索取一个美国 Amazon ASIN 或 `amazon.com` 商品链接，并明确说明可以同时上传商品主图和细节图。ASIN/链接路径会自动获取商品资料和可信主图，用户图片是可选补充；用户不提供 ASIN/链接而改用完整人工资料时，至少一张清晰主图是必填项。一次只接收一个商品。
+认证通过后，向用户索取一个美国 Amazon ASIN 或 `amazon.com` 商品链接，并明确说明可以同时上传商品主图和细节图。ASIN/链接路径会自动获取商品资料和可信主图，用户图片是可选补充；用户不提供 ASIN/链接而改用完整人工资料时，至少一张清晰主图是必填项（最长边最好 1500 以上，不要截图或本身就糊的图；细纹、镂空、网格类商品尤其要高清）。一次只接收一个商品。
 
 ## 正式流程
 
-1. 按 `references/input-routing.md` 采集并冻结商品事实。在技能包外指定尚不存在的 `ipr_screening_YYYYMMDD_HHMMSS/`。ASIN 路径用 `tools/browser/product_capture.py`，依次选择 EGO、Chrome + OpenCLI，确认无浏览器环境才由现有 CLI 获取云端卖家精灵商品详情。浏览器断联或页面异常按原空间或会话恢复。
+1. 按 `references/input-routing.md` 采集并冻结商品事实。在技能包外指定尚不存在的 `ipr_screening_YYYYMMDD_HHMMSS/`。ASIN 路径用 `tools/browser/product_capture.py`，依次选择 EGO、Chrome + OpenCLI，确认无浏览器环境才由现有 CLI 获取云端卖家精灵商品详情（有 Chrome 但组件未就绪时，由用户选择修组件或加 `--route cloud`）。浏览器断联或页面异常按原空间或会话恢复。云端失败按 input-routing 的失败表处理（查不到不重试）。采集结果出现 `MAIN_IMAGE_LOW_RES` 等主图提醒时，先请用户换清晰主图再做云端发现。
 2. 实际打开冻结图片，结合商品文字用 `record-search-identity` 记录品牌和字标判断，再做 ASIN 语义核对。浏览器采集必须通过 `init-browser-task` 核对并初始化，云端商品详情使用原 `record-product-corroboration` 和 `init-task`。品牌的完整值为 `Generic`（忽略大小写和首尾空格）时按通用占位排除。其他词按图文证据判断。确认没有可识别字标时跳过文字商标查询，模糊或冲突时先核实。
 3. 先运行 `prepare-us-screen`、`us-screen` 和 `import-us-screen-evidence`。本地主图会在这一阶段上传到专属后端并绑定受控 HTTPS 地址。云端知识产权发现不依赖 `SERPER_API_KEY`。
 4. 再运行 `prepare-serper-run` 与 `run-serper-plan`。有 `SERPER_API_KEY` 则本机跑完整公开网页检索。返回 `SERPER_SKIPPED_NO_KEY` 时问用户一次；用户把 Key 发在对话里就注入当前会话环境变量并立刻重跑 `run-serper-plan`，不要让用户去设系统变量或重启 Agent。用户明确没有就跳过公开网页、继续候选审阅。禁止把 Key 写入 `config.json`、命令参数、任务目录或报告。
