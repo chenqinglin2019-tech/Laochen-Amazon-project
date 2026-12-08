@@ -65,6 +65,9 @@ def collect(with_tests: bool, platform: str):
         if not with_tests and is_test(relative):
             skipped.append(relative)
             continue
+        if relative.startswith("tools/mac/") and platform not in ("all", "mac"):
+            skipped.append(relative)      # the Vision matting tool only runs on macOS
+            continue
         if relative.startswith("tools/bin/"):
             if path.name not in wanted:
                 skipped.append(relative)
@@ -81,7 +84,7 @@ def build(out_dir: Path, with_tests: bool, platform: str, name: str) -> dict:
         for path, relative in files:
             info = zipfile.ZipInfo(f"{NAME}/{relative}", date_time=(2026, 9, 30, 0, 0, 0))
             info.create_system = 3  # Preserve Unix modes even when built on Windows.
-            mode = 0o755 if relative.startswith("tools/bin/") else 0o644
+            mode = 0o755 if relative.startswith("tools/bin/") or relative == "tools/mac/lc-subject-mask" else 0o644
             info.external_attr = (0o100000 | mode) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, path.read_bytes())
@@ -99,7 +102,7 @@ def build(out_dir: Path, with_tests: bool, platform: str, name: str) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT.parent)
-    parser.add_argument("--name", default=f"{NAME}-v8.1")
+    parser.add_argument("--name", default=f"{NAME}-v8.4")
     parser.add_argument("--with-tests", action="store_true", help="Maintainer package including tests and fixtures")
     parser.add_argument("--platform", choices=("all", "mac", "win", "linux"), default="all",
                         help="Only include the auth checker(s) for one platform")

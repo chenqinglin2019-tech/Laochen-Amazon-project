@@ -1,4 +1,4 @@
-# 维护手册（V8.1）
+# 维护手册（V8.4）
 
 适用：修改、测试或打包 skill，以及替换鉴权二进制。维护不调用模型，不读真实凭据，不访问真实账户。
 
@@ -22,8 +22,11 @@
 | `studio_catalog.py` | 内置＋用户模板的紧凑目录、联系表 |
 | `studio_plan.py` | plan.json 校验与文案规则（替代旧的复核审查） |
 | `studio_prompt.py` | 一次成图提示编译（内置模板、用户模板、custom、主图、重生） |
+| `studio_cutout.py` | V8.3 抠图底稿。Mac 先跑 `tools/mac/lc-subject-mask`（Apple Vision 前景遮罩，macOS 14+，arm64 + x86_64 通用；源码同目录 `subject_mask.swift`，`swiftc -O -target <arch>-apple-macos14` 两次 + `lipo` + `codesign -s -`；校验值写在 `MAC_TOOL_SHA256`，重编要一起改；只进 mac / all 包；`LC_STUDIO_SERVER_MATTING_ONLY=1` 跳过它）。本机抠不成的再走后台：读 config.json 的 token 调 `backend_url + /matting/cutout`（测试可在 config.json 写 `matting_url`），只走 https、拒绝跳转、token 不打印，Accept 带 image/webp（后台 0.2.0 起回 WebP，PNG 也认）；缓存、提亮、按模板产品框摆底稿；任何失败都退回只用原照片 |
+| `studio_world.py` | V8.2 整套视觉：按品类定浓度、从产品照片取强调色（缓存在照片记录 `accent`）、按图位 / 模板定图解、轮换检查、重新打光句 |
 | `studio_main.py` | 主图：抠图、背景选择、纯白合成、JPEG 255 校验 |
-| `studio_export.py` | 副图：按内容裁保留带、裁切风险、JPEG 4:4:4 导出、XMP 披露 |
+| `studio_export.py` | 副图：按内容裁保留带、裁切风险、（V8.4）保留带先超分 x2、JPEG 4:4:4 导出、XMP 披露 |
+| `studio_superres.py` | V8.4 超分组件。官方 Real-ESRGAN ncnn-vulkan v0.2.5.0 发布包（按平台 sha256 核对，直连带系统代理，不通走 ghfast.top 镜像，镜像下的也核对），只解出程序、`realesr-animevideov3-x2` 模型和样图，放在缓存 `<LC_AMAZON_STUDIO_CACHE 或 ~/.cache/lc-amazon-image-studio 或 %LOCALAPPDATA%>/superres`；装完试跑一次，失败写 `unsupported.json` 不再提，用户不要写 `declined.json`。`enlarge()`：要放大 >1.3 倍才用（A+ 到不了）；x2 后 `add_detail` 在非边缘处叠回原图细纹理（快速模型单用会磨皮）；任何失败本进程后面都改用插值。生成主图：抠图仍在模型分辨率上找遮罩，只把颜色层放大，遮罩 LANCZOS 跟着放大。`LC_STUDIO_SUPERRES_BIN` 测试 / 诊断指定程序，`LC_STUDIO_NO_SUPERRES=1` 关掉 |
 | `lc_template_library.py` / `lc_template_intake.py` / `lc_template_schema.py` / `lc_style_plate.py` / `lc_design_templates.py` | 模板库、参考套图入库（含人物框、长相用词检查）、数据契约、风格底板/色调光线板/区域遮挡、内置模板 |
 | `lc_frame_fit.py` | 画布 → 生图画幅与保留带 |
 | `lc_jsonstore.py` / `lc_fsretry.py` | 加锁原子 JSON 写入 / Windows 文件占用重试 |
@@ -54,6 +57,7 @@
   - 常量：`PRODUCT_ONLY`、`HIDDEN_NOTE`、`TONE_LINE`、`PERSON_LINE`、`IDENTITY_LINE`。
   - 用户模板只取 `USER_LOOK_KEYS`；`without_people` 按子句去掉人物描述。
   - 测试会检查所有内置模板 × 4 种画布的提示里都没有流程术语。
+  - V8.2：内置模板只给产品和文字位置、字体；它们的配色、光线、avoid 和样张文字色不再进提示（和整套视觉冲突、每张多约 120 词）。副图提示约 390–420 词（V8.1 约 500–550），`test_studio_world` 守着上限。
 - **本套模特**（`studio_project.py`）：
   - 只有当前 epoch、以 `anchor` 身份预约的那次结果能定下模特；`clear_identity`/`recast`/`cast` 文本变更都会让 epoch 加 1。
   - 模特图丢失或被改动时自动清除并重新定。

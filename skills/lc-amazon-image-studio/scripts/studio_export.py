@@ -3,7 +3,8 @@
 The image model returns 1:1, 3:2 or 2:3 frames. When the canvas has another aspect,
 the prompt already told the model which band is kept; here the band is placed where
 the least strong detail (text, product edges) is lost, and `cut_risk` reports what
-was cut anyway (one automatic redo above the threshold). Export: JPEG 4:4:4 with the
+was cut anyway (one automatic redo above the threshold). The kept band is upscaled x2 first when
+the upscaler is installed (studio_superres). Export: JPEG 4:4:4 with the
 Amazon AI-disclosure keyword in XMP when synthetic people appear, read back to check.
 """
 from __future__ import annotations
@@ -58,8 +59,10 @@ def _detail_profile(image, axis):
     return strong.sum(axis=1 if axis == 0 else 0), small.size
 
 
-def fit_to_canvas(image, canvas):
-    """Crop to the canvas aspect where the least detail is lost, then resize. Returns (image, info)."""
+def fit_to_canvas(image, canvas, *, enlarge=None):
+    """Crop to the canvas aspect where the least detail is lost, then resize. Returns (image, info).
+
+    `enlarge(image, scale) -> (image, note)` may upscale the kept band first (V8.4 upscaler)."""
     import numpy as np
     from PIL import Image, ImageFilter
     width, height = image.size
@@ -98,8 +101,13 @@ def fit_to_canvas(image, canvas):
                     band=[round(box[1] / height, 4), round(box[3] / height, 4)] if crop_rows else
                     [round(box[0] / width, 4), round(box[2] / width, 4)])
     scale = target_w / image.width
+    note = None
+    if enlarge is not None:
+        image, note = enlarge(image, scale)
+        if note:
+            info["superres"] = note
     result = image.resize((target_w, target_h), Image.Resampling.LANCZOS)
-    if scale > 1.3:
+    if scale > 1.3 and note != "x2":
         result = result.filter(ImageFilter.UnsharpMask(radius=1.2, percent=40, threshold=3))
     info["upscale"] = round(scale, 3)
     info["cut"] = bool(info["cut_risk"] > CUT_RISK_LIMIT or info["edge_busy"])
@@ -134,7 +142,8 @@ def finish_secondary(raw_path, out_path, canvas, *, people=False, quality=92, wo
     from PIL import Image, ImageOps
     with Image.open(raw_path) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGB")
-    fitted, info = fit_to_canvas(image, canvas)
+    import studio_superres
+    fitted, info = fit_to_canvas(image, canvas, enlarge=studio_superres.enlarge)
     exported = export_jpeg(fitted, out_path, quality=quality, people=people, keep_png=work_png)
     return {**info, **exported}
 

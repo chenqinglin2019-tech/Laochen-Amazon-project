@@ -687,7 +687,19 @@ def build_from_photo(path, out_path, canvas=(2000, 2000)):
 def build_from_generated(path, out_path, canvas=(2000, 2000), *, light_product=False):
     image, alpha = open_normalized(path)
     foreground, matte, info = cutout(image, alpha=alpha, light_product=light_product, strict_outline=True)
-    result, placed, placement = compose(foreground, matte, canvas, max_upscale=GENERATED_MAX_UPSCALE, sharpen=True)
+    # V8.4: the matte is found at model resolution (thresholds unchanged); the colour layer is upscaled x2.
+    import studio_superres
+    box = matte.point(lambda value: 255 if value > 10 else 0).getbbox()
+    need = min(FILL * canvas[0] / (box[2] - box[0]), FILL * canvas[1] / (box[3] - box[1]))
+    limit, note = GENERATED_MAX_UPSCALE, None
+    if need <= GENERATED_MAX_UPSCALE:
+        larger, note = studio_superres.enlarge(foreground, need)
+        if note == "x2":
+            from PIL import Image
+            foreground, matte, limit = larger, matte.resize(larger.size, Image.Resampling.LANCZOS), GENERATED_MAX_UPSCALE / 2
+    result, placed, placement = compose(foreground, matte, canvas, max_upscale=limit, sharpen=note != "x2")
+    if note:
+        placement["superres"] = note
     exported = export(result, placed, out_path)
     check = bool(info.get("shadow_removed", 0) > 0.03 or info.get("light_edge", 0) > 0.35 or info.get("holes_removed"))
     return {"route": "generated", "cutout": info, "placement": placement, "check_suggested": check, **exported}

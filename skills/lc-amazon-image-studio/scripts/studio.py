@@ -110,6 +110,50 @@ def _reference_photos(project, project_dir, photo_ids, hide):
     return photos, paths
 
 
+def _design(catalog, plan, entry, slot):
+    """(design, project record) for one secondary / A+ slot."""
+    import studio_catalog
+    import studio_prompt
+    if entry["template"] == "custom":
+        return studio_prompt.design_custom(entry, plan.get("style")), {"source": "custom", "template": "custom"}
+    source, family, template = studio_catalog.resolve(catalog, entry["template"])
+    return (studio_prompt.design_from_template(source, family, template, slot),
+            {"source": source, "template": template["id"], "revision": template.get("revision"),
+             "family": family["id"] if family else None})
+
+
+def _draft_photo(plan, entry, design, slot):
+    """The photo id whose cutout can serve as this slot's layout draft, or None.
+
+    Only a product-only picture with a template product box qualifies: with a person or hands the
+    product changes pose, and a close-up device does not show the whole product."""
+    import studio_world
+    photo_id = (entry.get("photos") or [None])[0]
+    if (photo_id not in (plan.get("cutout") or []) or entry.get("people", False) is not False
+            or not design.get("product_box") or photo_id in (plan.get("hide") or {})
+            or studio_world.device_for(slot, entry, design.get("recipe"))[0] == "zoom"):
+        return None
+    return photo_id
+
+
+def _cutouts(project, project_dir, plan, catalog):
+    """Fetch the cutouts that some planned slot will really use (each new one costs a point)."""
+    import studio_cutout
+    wanted = []
+    for slot in project["slots"]:
+        entry = plan["slots"][slot["id"]]
+        job = project["jobs"].get(slot["id"]) or {}
+        if slot["kind"] == "main" or entry.get("skip") or not plan.get("cutout") or job.get("status") == "done":
+            continue
+        photo_id = _draft_photo(plan, entry, _design(catalog, plan, entry, slot)[0], slot)
+        if photo_id and photo_id not in wanted:
+            wanted.append(photo_id)
+    if not wanted:
+        return {}, 0, [], 0
+    return studio_cutout.fetch(project_dir, [_photo(project, photo_id) for photo_id in wanted],
+                               Path(__file__).resolve().parent.parent)
+
+
 def _tone_for(entry, catalog, project_dir):
     """The opted-in colour/light board for a slot: (project-relative path, main colours) or (None, [])."""
     import studio_refs
@@ -207,6 +251,7 @@ def cmd_plan(args):
     import studio_plan
     import studio_project as sp
     import studio_prompt
+    import studio_world
     project_dir = Path(args.project)
     plan_path = Path(args.plan) if args.plan else project_dir / sp.PLAN_FILE
     plan_raw = studio_plan.load_plan(plan_path)
@@ -217,9 +262,14 @@ def cmd_plan(args):
         plan, errors, warnings = studio_plan.validate(plan_raw, project, catalog)
         if errors:
             return {"errors": errors, "warnings": warnings, "fix": "edit plan.json and run plan again"}, False
+        world = _set_world(project, project_dir, plan)
+        plan["world_resolved"] = world
         project["plan_snapshot"] = plan   # used for redo prompts (no re-validation later)
         regenerate = set(args.regenerate or [])
+        devices = {}
         changed_done, main_result = [], None
+        cutouts, points, cutout_notes, cut_here = _cutouts(project, project_dir, plan, catalog)
+        drafted = []
         for slot in project["slots"]:
             entry = plan["slots"][slot["id"]]
             item = project["jobs"].setdefault(slot["id"], {"status": "pending", "attempts": [], "transient_failures": 0,
@@ -244,21 +294,26 @@ def cmd_plan(args):
                 main_result = {"route": "generate", "backdrop": outcome["strategy"]["backdrop"]}
                 people = False
             else:
-                if entry["template"] == "custom":
-                    design = studio_prompt.design_custom(entry, plan.get("style"))
-                    project["design"][slot["id"]] = {"source": "custom", "template": "custom"}
-                else:
-                    source, family, template = studio_catalog.resolve(catalog, entry["template"])
-                    design = studio_prompt.design_from_template(source, family, template, slot)
-                    project["design"][slot["id"]] = {"source": source, "template": template["id"],
-                                                     "revision": template.get("revision"), "family": family["id"] if family else None}
+                design, project["design"][slot["id"]] = _design(catalog, plan, entry, slot)
                 photos, photo_paths = _reference_photos(project, project_dir, entry["photos"], plan.get("hide"))
                 tone_rel, tone_colours = _tone_for(entry, catalog, project_dir)
                 design_record = project["design"].setdefault(slot["id"], {"source": "custom", "template": "custom"})
                 design_record.update(tone_ref=(entry.get("tone_ref") or {}).get("value"), tone=tone_rel)
+                device, _ = studio_world.device_for(slot, entry, design.get("recipe"))
+                devices[slot["id"]] = device
+                design_record["device"] = device
+                draft_rel = None
+                draft_id = _draft_photo(plan, entry, design, slot)
+                if draft_id in cutouts:
+                    import studio_cutout
+                    import studio_prompt as _prompt
+                    draft_rel = studio_cutout.draft(project_dir, slot["id"], cutouts[draft_id], design["product_box"],
+                                                    _prompt.frame_lines(slot["canvas"])[0]["size"])
+                    drafted.append(slot["id"])
                 prompt, frame = studio_prompt.compile_secondary(project, plan, slot, entry, design, photos, tone_rel,
-                                                               tone_colours)
-                references = photo_paths + ([tone_rel] if tone_rel else [])
+                                                               tone_colours, world=world, device=device,
+                                                               draft=bool(draft_rel))
+                references = ([draft_rel] if draft_rel else []) + photo_paths + ([tone_rel] if tone_rel else [])
                 people = entry.get("people", False) is not False
             prompt_file = project_dir / "prompts" / f"{slot['id']}.txt"
             digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
@@ -284,11 +339,20 @@ def cmd_plan(args):
         project["plan"] = {"sha256": hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest(),
                            "family": plan.get("family"), "planned_at": time.time(), "people": plan.get("people", False)}
         sp.update_cast(project, plan.get("cast"), plan.get("cast_members") or [], plan.get("cast_anchor"))
+        for kind in ("secondary", "a_plus"):
+            order = [slot["id"] for slot in project["slots"] if slot["kind"] == kind]
+            warnings += studio_world.rotation_warnings(order, devices)
         wave = sp.reserve(project, project_dir, max_count=args.max)
         cast = sp.cast_summary(project)
-        result = {"main": main_result, "warnings": warnings, **wave, **({"cast": cast} if cast else {}),
+        look = {"intensity": world["intensity"], "accent": world["accent"],
+                **({"auto": [key for key in ("intensity", "accent") if world[key + "_source"] != "plan"]}
+                   if world["intensity_source"] != "plan" or world["accent_source"] != "plan" else {})}
+        result = {"main": main_result, "look": look, "warnings": warnings, **wave, **({"cast": cast} if cast else {}),
                   "next": "One image call per reservation (prompt verbatim, references in order, size if accepted); glance "
                           "at each result; then ONE ingest-batch call with all results."}
+        if plan.get("cutout"):
+            result["cutout"] = {"drafts": drafted, "points_used": points, **({"cut_on_this_mac": cut_here} if cut_here else {}),
+                                **({"problems": cutout_notes} if cutout_notes else {})}
         if changed_done:
             result["changed_done"] = changed_done
             result["changed_done_note"] = ("these images are already finished and their prompt changed; they are kept. "
@@ -297,6 +361,27 @@ def cmd_plan(args):
 
 
 # ---------------------------------------------------------------- ingest
+
+def _set_world(project, project_dir, plan):
+    """The set look with defaults filled; the accent is sampled once per whole photo and cached on the photo record."""
+    import studio_world
+    accent = None
+    if not (plan.get("world") or {}).get("accent"):
+        product = plan.get("product") or {}
+        colours = studio_world.colour_words(f"{product.get('name', '')} {product.get('look', '')}")
+        key = ",".join(colours)
+        for photo in project["photos"]:
+            if photo.get("role") != "whole":
+                continue
+            if "accent" not in photo or photo.get("accent_key") != key:
+                try:
+                    photo["accent"] = studio_world.photo_accent(Path(project_dir) / photo["path"], colours)
+                except Exception:      # noqa: BLE001 - a colour sample never blocks planning
+                    photo["accent"] = None
+                photo["accent_key"] = key
+            accent = accent or photo["accent"]
+    return studio_world.resolve(plan, accent)
+
 
 def _compile_redo(project, project_dir, slot_id):
     """Closure writing the redo prompt for a job (main: recompiled with backdrop/corrections)."""
@@ -353,7 +438,9 @@ def _process(project, project_dir, slot_id, item, attempt, raw_path, digest):
             return {"job": slot_id, "status": "pending", "auto_redo": exc.code, "backdrop": strategy["backdrop"]}
         final = Path(result["path"])
         sp.finish_ok(project, item, attempt, raw_rel=raw_rel, digest=digest, final_rel=sp.rel(final, project_dir),
-                     final_sha=sp.sha256_file(final), checks={"verify": result["verify"], "cutout": _small(result["cutout"])},
+                     final_sha=sp.sha256_file(final), checks={"verify": result["verify"], "cutout": _small(result["cutout"]),
+                                                              **({"superres": result["placement"]["superres"]}
+                                                                 if result["placement"].get("superres") else {})},
                      warnings=[])
         item["check_suggested"] = result.get("check_suggested", False)
         return {"job": slot_id, "status": "done", "final": str(final), "check_suggested": item["check_suggested"]}
@@ -375,7 +462,7 @@ def _process(project, project_dir, slot_id, item, attempt, raw_path, digest):
         warnings = []
     final = Path(result["path"])
     sp.finish_ok(project, item, attempt, raw_rel=raw_rel, digest=digest, final_rel=sp.rel(final, project_dir),
-                 final_sha=sp.sha256_file(final), checks={k: result.get(k) for k in ("cut_risk", "upscale", "band", "keywords")},
+                 final_sha=sp.sha256_file(final), checks={k: result.get(k) for k in ("cut_risk", "upscale", "band", "keywords", "superres") if k in result},
                  warnings=warnings)
     return {"job": slot_id, "status": "done", "final": str(final), **({"warnings": warnings} if warnings else {}), **model}
 
@@ -512,6 +599,12 @@ def cmd_deliver(args):
                   "image_count": len(files), **({"missing": missing} if missing else {}),
                   **({"model_mismatch": mismatch, "model_mismatch_note": "these images show an earlier model; tell the "
                       "user, or --redo them with the user's consent"} if mismatch else {})}
+        import studio_superres
+        if studio_superres.state() == "not_installed":
+            report["superres_offer"] = studio_superres.OFFER
+        elif any((item.get("checks") or {}).get("superres") == studio_superres.SANDBOXED
+                 for item in project["jobs"].values() if isinstance(item, dict)):
+            report["superres_note"] = studio_superres.NOTE
         (project_dir / "delivery_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
         return report, True
 
@@ -596,6 +689,11 @@ def build_parser():
     status = subs.add_parser("status")
     status.add_argument("--project", required=True)
 
+    superres = subs.add_parser("superres", help="the local upscaler: status, --install (user agreed) or --decline")
+    superres.add_argument("--install", action="store_true")
+    superres.add_argument("--authorization", choices=["user-confirmed"])
+    superres.add_argument("--decline", action="store_true")
+
     reset = subs.add_parser("reset")
     reset.add_argument("--project", required=True)
     reset.add_argument("--job", required=True)
@@ -661,6 +759,15 @@ def run(argv=None):
             payload, ok = cmd_deliver(args)
         elif args.command == "status":
             payload, ok = cmd_status(args)
+        elif args.command == "superres":
+            import studio_superres
+            if args.install:
+                payload = studio_superres.install(authorized=args.authorization == "user-confirmed")
+            elif args.decline:
+                payload = studio_superres.decline()
+            else:
+                payload = {"superres": studio_superres.state(), "dir": str(studio_superres.cache_dir())}
+            ok = True
         elif args.command == "reset":
             if not args.user_confirmed:
                 raise sp.StudioError("USER_CONFIRMATION_REQUIRED: a reset spends more image calls; ask the user, then add --user-confirmed")
