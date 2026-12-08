@@ -4,7 +4,15 @@
   const items = selector => [...document.querySelectorAll(selector)]
     .map(node => clean(node.textContent)).filter(Boolean);
   const main = document.querySelector("#landingImage, #imgBlkFront");
-  const picture = main?.getAttribute("data-old-hires") || main?.currentSrc || "";
+  const largest = (() => {
+    try {
+      const sizes = JSON.parse(main?.getAttribute("data-a-dynamic-image") || "{}");
+      return Object.entries(sizes).sort((a, b) => b[1][0] * b[1][1] - a[1][0] * a[1][1])[0]?.[0] || "";
+    } catch (error) {
+      return "";
+    }
+  })();
+  const picture = main?.getAttribute("data-old-hires") || largest || main?.currentSrc || "";
   const details = {};
   for (const row of document.querySelectorAll(
     "#productOverview_feature_div tr, #productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr"

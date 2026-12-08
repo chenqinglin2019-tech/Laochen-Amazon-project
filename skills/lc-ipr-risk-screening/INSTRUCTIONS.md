@@ -38,7 +38,7 @@ xattr -dr com.apple.quarantine tools/bin/ 2>/dev/null || true
 
 > 请发送一个美国 Amazon 商品的 ASIN 或 `amazon.com` 商品链接；也可以同时上传商品主图和细节图。一次仅处理一个商品。
 
-ASIN/链接路径优先从浏览器取得商品资料和可信主图，用户上传图片是可选补充。完整人工资料须包含标题、至少一条五点、长描述和至少一张清晰主图。缺失时只追问缺失项。
+ASIN/链接路径优先从浏览器取得商品资料和可信主图，用户上传图片是可选补充。完整人工资料须包含标题、至少一条五点、长描述和至少一张清晰主图。缺失时只追问缺失项。主图要清晰原图：最长边最好 1500 以上，不要截图、压缩图或本身就糊的图；细纹、镂空、网格、雕花类商品尤其要高清图，否则外观、图形、版权图搜会明显不准。
 
 为本轮确定一个尚不存在的唯一目录 `ipr_screening_YYYYMMDD_HHMMSS/`，放在技能包外面，不要提前创建空目录。禁止把 `--output-dir` 或 `--task-dir` 设为 `.`、技能包根目录或 `tools/`。任务产物不得写入 `SKILL.md` 所在目录。`collect-product --output-dir` 会以临时目录原子生成正式任务目录；后续命令始终复用它。按 `references/input-routing.md` 依次执行：
 
@@ -47,6 +47,8 @@ ASIN/链接路径优先从浏览器取得商品资料和可信主图，用户上
 ```
 
 `manual_detail` 用原 `collect-product`。ASIN/链接使用 `tools/browser/product_capture.py collect`，按 EGO、Chrome + OpenCLI、无浏览器环境调用云端卖家精灵的顺序采集。命令、失败恢复和 Python 运行条件见 `references/input-routing.md`。采集完成后运行 `validate-product --input <task-dir>/02_product_facts.json`。
+
+云端取资料失败按 `references/input-routing.md` 的“云端取资料失败怎么办”处理：`CLOUD_PRODUCT_NOT_FOUND` 不重试，改浏览器采集或人工资料；`CLOUD_PRODUCT_BUSY` 等约 90 秒重试一次。有 Chrome 但 OpenCLI 未就绪时，让用户在“修好组件”和“改用云端资料（`--route cloud`）”之间选，不要替用户选。采集结果带 `warnings` 里的 `MAIN_IMAGE_LOW_RES` / `MAIN_IMAGE_OVER_10MB` 时，在进入云端知识产权发现之前先请用户换清晰主图（见 input-routing“主图清晰度”）；人工资料路线采集后用 `product_capture.py check-image` 检查。
 
 两条输入路由都先做检索标识判断：实际打开冻结商品图，结合标题、品牌栏、包装和用户资料判断哪些文字是在标识商品来源；不要把品牌栏占位、品类描述、内部型号/SKU 原样当字标。完整值为 `Generic`（忽略大小写和首尾空格）固定排除，不作为品牌或字标查询；其他词不套用固定排除表。按 `references/input-routing.md` 生成 `<task-dir>/input-metadata/search-identity.json`，执行：
 
