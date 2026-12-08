@@ -20,6 +20,8 @@ import re
 import unicodedata
 from pathlib import Path
 
+import studio_world
+
 MAIN_ROUTES = {"auto", "photo", "generate"}
 BACKDROP_CHOICES = {"auto", "white", "light_grey", "mid_grey"}
 PEOPLE_VALUES = {False, True, "hands", "person"}
@@ -70,6 +72,8 @@ RULES_SUMMARY = {
 }
 
 
+CUTOUT_MAX = 4          # photos per set sent to the paid matting service
+
 def tier_for(canvas):
     from lc_frame_fit import plan
     band = plan(canvas)["band"]
@@ -104,6 +108,46 @@ def _numbers(text):
             value = value.rstrip("0").rstrip(".")
         values.add(value)
     return values
+
+
+def _photo_role(project, photo_id):
+    return next((photo.get("role") for photo in project["photos"] if photo["id"] == photo_id), None)
+
+
+def _world(value, error):
+    """Optional set look: intensity, hammer (signature element), accent / ink / field colours."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        error("$.world", "TYPE", "an object: intensity, hammer, accent, ink, field (all optional)")
+        return {}
+    out = {}
+    if value.get("intensity") is not None:
+        if value["intensity"] not in studio_world.INTENSITIES:
+            error("$.world.intensity", "INTENSITY", "use restrained, standard or bold")
+        else:
+            out["intensity"] = value["intensity"]
+    for key in ("accent", "ink", "field"):
+        if value.get(key):
+            if not isinstance(value[key], str) or not studio_world.HEX.match(value[key]):
+                error(f"$.world.{key}", "HEX", "a colour like #2F6FB0")
+            else:
+                out[key] = value[key].upper()
+    hammer = value.get("hammer")
+    if hammer:
+        if not isinstance(hammer, str):
+            error("$.world.hammer", "TYPE", "must be text")
+        else:
+            hammer = re.sub(r"\s+", " ", hammer).strip()
+            if len(hammer) > 160:
+                error("$.world.hammer", "TOO_LONG", "at most 160 characters")
+            if CJK_TEXT.search(hammer):
+                error("$.world.hammer", "ENGLISH_REQUIRED", "describe the signature element in English")
+            _copy_wording(hammer, "$.world.hammer", error)
+            out["hammer"] = hammer
+    for key in set(value) - {"intensity", "hammer", "accent", "ink", "field"}:
+        error(f"$.world.{key}", "UNKNOWN_KEY", "not a world field")
+    return out
 
 
 def load_plan(path):
@@ -172,13 +216,22 @@ def validate(plan, project, catalog):
     people_default = plan.get("people", False)
     if people_default not in PEOPLE_VALUES:
         error("$.people", "PEOPLE", "use false, true, \"hands\" or \"person\"")
-    for key in set(plan) - {"version", "product", "family", "style", "people", "slots", "cast", "cast_anchor", "hide"}:
+    normalized["world"] = _world(plan.get("world"), error)
+    for key in set(plan) - {"version", "product", "family", "style", "people", "slots", "cast", "cast_anchor", "hide", "world", "cutout"}:
         error(f"$.{key}", "UNKNOWN_KEY", "not a plan field")
     whole = [photo for photo in project["photos"] if photo.get("role") == "whole"]
     if not whole:
         error("$", "PHOTOS_REQUIRED", "register at least one whole-product photo (init --photos or add-photos)")
     photo_ids = {photo["id"] for photo in project["photos"]}
     normalized["hide"] = _hide(plan.get("hide"), photo_ids, error, warnings)
+    cutout = plan.get("cutout")
+    if cutout is not None:
+        whole_ids = {photo["id"] for photo in whole}
+        if (not isinstance(cutout, list) or len(cutout) > CUTOUT_MAX
+                or not all(isinstance(value, str) and value in whole_ids for value in cutout)):
+            error("$.cutout", "BAD_CUTOUT", f"a list of at most {CUTOUT_MAX} whole-product photo ids")
+        else:
+            normalized["cutout"] = list(dict.fromkeys(cutout))
     slots_in = plan.get("slots")
     if not isinstance(slots_in, dict):
         error("$.slots", "REQUIRED", "an object keyed by slot id")
@@ -257,8 +310,18 @@ def validate(plan, project, catalog):
         out["photos"] = _photos(entry.get("photos"), photo_ids, whole, slot, path, error)
         out["copy"] = _check_copy(entry.get("copy") or {}, f"{path}.copy", tier_for(slot["canvas"]), cjk, language,
                                   fact_numbers, facts_text, error, warnings)
+        device = entry.get("device")
+        if device is not None:
+            if device not in studio_world.DEVICES:
+                error(f"{path}.device", "DEVICE", "use one of " + ", ".join(studio_world.DEVICES))
+            elif device == "zoom" and not any(_photo_role(project, photo_id) == "detail" for photo_id in out["photos"]):
+                warnings.append({"path": f"{path}.device", "code": "ZOOM_NEEDS_DETAIL_PHOTO",
+                                 "message": "a zoom inset invents details without a close-up photo of that part; using "
+                                            "callouts instead (add a detail photo to this slot's photos to keep zoom)"})
+                device = "callouts"
+            out["device"] = device
         for key in set(entry) - {"template", "message", "scene", "direction", "design", "people", "photos", "copy", "skip",
-                                 "tone_ref"}:
+                                 "tone_ref", "device"}:
             error(f"{path}.{key}", "UNKNOWN_KEY", "not a slot field")
         normalized["slots"][slot_id] = out
     members = [slot_id for slot_id, out in normalized["slots"].items()

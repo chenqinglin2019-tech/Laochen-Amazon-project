@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 
+import studio_world
 from lc_frame_fit import canvas_to_frame, plan as frame_plan
 
 TYPE_WORDS = {"noto_sans": "clean sans-serif", "noto_serif": "classic serif", "montserrat": "geometric sans-serif",
@@ -47,6 +48,11 @@ HANDS_CAST_LINE = ("People: only realistic adult hands where the action needs th
                    "({cast}); no faces.")
 PRODUCT_ONLY = ("Use the product photos only for the product itself: ignore their background, setting, props and any "
                 "person in them.")
+DRAFT_LINE = ("Input images: Image 1 is the picture to edit - the real product, cut out, on plain grey. Keep that product as "
+              "it is there: the same camera angle, position, size and attached parts; never redraw it from another photo's "
+              "angle or add a second set of its parts. Replace all the plain grey with the designed scene and text, and "
+              "relight it. Then product photos ({views}) - only to check details (ignore their background, props and "
+              "people); if they show a part Image 1 lacks or cuts, draw it as photographed.")
 HIDDEN_NOTE = " Blurred patches in it hide a person or unrelated items; leave them out."
 TONE_LINE = ("Image {n} - colour and light reference only (a smooth colour field, not a scene): take just its overall "
              "colour tone, brightness and light direction; invent your own setting, objects and people. The photograph "
@@ -152,24 +158,20 @@ def design_from_template(source, family, template, slot):
         lines = []
         if product_box:
             mapped = canvas_to_frame(product_box, band)
+            design["product_box"] = mapped
             lines.append(f"Product: {where(mapped)}, {pct(mapped)}; large, sharp and fully visible.")
         if text_box:
             mapped = canvas_to_frame(text_box, band)
-            calm = _first(generation.get("reserved_space"), 120)
-            lines.append(f"Text block: {where(mapped)}, {pct(mapped)}, over a calm, low-detail area"
-                         + (f" ({calm.rstrip('.')})" if calm else "") + "; keep the product and props out of it.")
-        note = re.sub(r"^(Square|Portrait|Wide A\+|Wide) composition:\s*", "", _first(variant.get("composition_note"), 190))
+            lines.append(f"Text block: {where(mapped)}, {pct(mapped)}, on a calm area; keep the product and props out of it.")
+        note = re.sub(r"^(Square|Portrait|Wide A\+|Wide) composition:\s*", "", _first(variant.get("composition_note"), 130))
         if note:
             lines.append(f"Composition: {note}")
         design["layout"] = lines
-        # The template's generic background yields to the agent's own scene (see compile_secondary).
-        design["background"] = _clean(generation.get("background"), 200)
-        design["look"] = [part for part in (
-            _clean(generation.get("lighting"), 200),
-            _clean(generation.get("focus"), 200), "Palette: " + _first(style.get("palette"), 160) if style.get("palette") else "",
-            "Photography: " + _first(style.get("photography"), 160) if style.get("photography") else "",
-            "Graphics: " + _first(style.get("graphics"), 140) if style.get("graphics") else "") if part]
-        ink = layout.get("text_color")
+        # V8.2: the set look (colours, light, graphics) comes from studio_world for every image of the set;
+        # the template's own palette / lighting sentences contradicted it and cost ~120 words per prompt.
+        design["background"] = ""
+        design["look"] = []
+        ink = None        # V8.2: text colour is the set's ink (studio_world), not the template sample's
         family_face = "serif" if layout.get("headline_family") == "serif" else "sans"
         design["typography"] = {
             "headline": _typeface(family_face, layout.get("headline_weight")) + (f", colour {ink}" if ink else ""),
@@ -179,11 +181,7 @@ def design_from_template(source, family, template, slot):
         # The family's typography sentence names fonts the model cannot use and can contradict the
         # template's own headline face; the per-line typefaces above are authoritative.
         design["scene"] = _clean(template.get("scene_default"), 200)
-        avoid = [item for item in list((family or {}).get("avoid") or []) + list(template.get("avoid") or [])
-                 if not re.search(r"text_mode|approved|product identity|evidence|protection region|hidden (geometry|structure)|"
-                                  r"safe-use|\bsources?\b|\bsamples?\b|reference|\bverified\b|current project|rejected|"
-                                  r"establish", item, re.I)]
-        design["avoid"] = list(dict.fromkeys(_clean(item, 140) for item in avoid))[:3]
+        design["avoid"] = []      # the template's avoid lines describe its source samples, not this product
         design["plate"] = None
         return design
     # The user's own (V2) template.
@@ -208,6 +206,7 @@ def design_from_template(source, family, template, slot):
     product_box = layout.get("product_region_norm")
     if product_box and observed:
         mapped = canvas_to_frame(product_box, band)
+        design["product_box"] = mapped
         lines.append(f"Product: {where(mapped)}, {pct(mapped)}; large, sharp and fully visible.")
     design["groups"] = []
     fonts = tokens.get("fonts") or {}
@@ -256,24 +255,41 @@ def _product_lines(product):
     lines = ["Product: " + " ".join(part.rstrip(" .") + "." for part in parts if part)]
     if product.get("keep"):
         lines.append("Must stay visible and correct: " + "; ".join(product["keep"]) + ".")
-    lines.append("Show the product exactly as in the product photos: same shape, proportions, colours, materials, parts, "
-                 "count and printed details; do not add, remove or redesign anything.")
+    lines.append("Same shape, proportions, colour hue, materials, parts, count and printed details as the photos; nothing "
+                 "added, removed or redesigned.")
     return lines
 
 
 def _input_lines(photos, tone_path, tone_colours=()):
-    lines = ["Input images (in order):"]
+    lines = ["Input images (in order):"]  # one short line each
     for index, photo in enumerate(photos, 1):
         hidden = HIDDEN_NOTE if photo.get("hidden") else ""
         if photo.get("role") == "detail":
             lines.append(f"Image {index} - product detail photo: the exact look of this detail.{hidden}")
         else:
-            lines.append(f"Image {index} - product photo, {photo.get('view', 'view')}: the actual product. Match its shape, "
-                         f"proportions, colours, materials and printed details exactly.{hidden}")
+            lines.append(f"Image {index} - product photo, {photo.get('view', 'view')}: the actual product.{hidden}")
     if tone_path:
         lines.append(TONE_LINE.format(n=len(photos) + 1)
                      + (TONE_COLOURS.format(colours=", ".join(tone_colours)) if tone_colours else ""))
     lines.append(PRODUCT_ONLY)
+    return lines
+
+
+def _short_inputs(photos, tone_path, tone_colours=(), draft=False):
+    """V8.2 input block: one line for all product photos."""
+    views = ", ".join(f"{index} {'detail' if photo.get('role') == 'detail' else photo.get('view', 'view')}"
+                      for index, photo in enumerate(photos, 1))
+    lines = [f"Input images: product photos ({views}) - use them only for the product's identity; ignore their background, "
+             "props, people and lighting." + (HIDDEN_NOTE if any(photo.get("hidden") for photo in photos) else "")]
+    first = 1
+    if draft:
+        first = 2      # the draft is Image 1, so the product photos start at Image 2
+        views = ", ".join(f"{index} {'detail' if photo.get('role') == 'detail' else photo.get('view', 'view')}"
+                          for index, photo in enumerate(photos, first))
+        lines = [DRAFT_LINE.format(views=views) + (HIDDEN_NOTE if any(photo.get("hidden") for photo in photos) else "")]
+    if tone_path:
+        lines.append(TONE_LINE.format(n=len(photos) + first)
+                     + (TONE_COLOURS.format(colours=", ".join(tone_colours)) if tone_colours else ""))
     return lines
 
 
@@ -301,9 +317,10 @@ def without_people(text):
 def with_identity(prompt, number):
     """Insert the identity line as Image `number` after the last input image line (once)."""
     lines = prompt.split("\n")
-    if "Input images (in order):" not in lines or any(line.startswith("Image ") and "this set's model" in line for line in lines):
+    starts = [i for i, line in enumerate(lines) if line.startswith("Input images")]
+    if not starts or any(line.startswith("Image ") and "this set's model" in line for line in lines):
         return prompt
-    start = lines.index("Input images (in order):")
+    start = starts[0]          # V7/V8.1 "Input images (in order):" or V8.2 one-line "Input images: ..."
     last = start
     for index in range(start + 1, len(lines)):
         if not lines[index].startswith("Image "):
@@ -337,7 +354,9 @@ def _text_lines(copy, design):
         entries.append(("Subline", copy["subline"], take("body"), "about half the headline size, below it"))
     for index, item in enumerate(copy.get("callouts") or [], 1):
         group = take("label") or take("feature") or take("badge")
-        entries.append((f"Callout {index}", item, group, CALLOUT_WORDS.get(design.get("recipe"), "short label")))
+        default = (studio_world.CALLOUT_STYLE.get(design.get("device")) or CALLOUT_WORDS.get(design.get("recipe"))
+                   or "short label")
+        entries.append((f"Callout {index}", item, group, default))
     for label, words, group, default in entries:
         number += 1
         if group:
@@ -354,42 +373,46 @@ def _text_lines(copy, design):
         lines.append(f"Place the text on a clean solid {typography['surface']} panel.")
     if typography.get("note"):
         lines.append(f"Typography style: {typography['note'].rstrip(' ;,.')}.")
-    lines.append("Typography: spell every word exactly as given (case, punctuation, numbers); only line breaks may change. "
-                 "Crisp, evenly spaced letters with strong contrast against their background, all text at least 4% inside "
-                 "the edges and legible when the image is shown 360 px wide. No logos, badges, prices, ratings, "
-                 "watermarks or extra captions.")
+    lines.append("Exact spelling (only line breaks may change); crisp, high contrast, 4% inside the edges, legible at "
+                 "360 px. No other text, logos or prices.")
     return lines
 
 
-def compile_secondary(project, plan, slot, entry, design, photos, tone_path=None, tone_colours=()):
-    """Full prompt text and its reference order for one secondary / A+ image."""
+def compile_secondary(project, plan, slot, entry, design, photos, tone_path=None, tone_colours=(), *, world=None,
+                      device=None, draft=False):
+    """Full prompt text and its reference order for one secondary / A+ image (V8.2: set look + relight)."""
     product = plan["product"]
     frame, frame_text = frame_lines(slot["canvas"])
     role = slot["role"].replace("a_plus_", "").replace("_", " ")
-    lines = [f"Create one finished Amazon {'A+ module' if slot['kind'] == 'a_plus' else 'listing'} image "
-             f"({role}, {shape_of(slot['canvas'])}): a photorealistic product photograph with the marketing text "
-             "designed into it, ready to publish.",
-             *_input_lines(photos, tone_path, tone_colours), *_product_lines(product),
+    world = world or studio_world.resolve(plan)
+    device = device or studio_world.device_for(slot, entry, design.get("recipe"))[0]
+    design = dict(design, device=device)
+    lines = [f"One finished Amazon {'A+ module' if slot['kind'] == 'a_plus' else 'listing'} image "
+             f"({role}, {shape_of(slot['canvas'])}): a premium advert - product, setting and text designed together.",
+             *_short_inputs(photos, tone_path, tone_colours, draft), *_product_lines(product),
+             # the user's own template lends its light: keep relighting, drop the fixed direction
+             studio_world.RELIGHT.replace(" from the upper left", "") if design.get("source") == "user" else studio_world.RELIGHT,
              f"Message: {entry['message']}"]
     scene = entry.get("scene") or design.get("scene")
     if scene:
         lines.append(f"Scene: {scene}")
     lines.append(people_line(entry.get("people", False), plan.get("cast"), bool(tone_path)))
+    lines.extend(studio_world.look_lines(world, device, slot["kind"], own_palette=design.get("source") == "user"))
     arrangement = RECIPE_WORDS.get(design.get("recipe"))
     layout = list(design.get("layout") or [])
     if layout or arrangement:
         lines.append("Layout (x from the left, y from the top):")
-        if arrangement and design.get("recipe") != "custom":
-            lines.append(f"- Arrangement: {arrangement}.")
-        lines.extend(f"- {item}" for item in layout)
+        # V8.2: the evidence-graphic line replaces the recipe sentence; the template's long composition note is
+        # dropped (its product and text boxes already place everything) - both cost words and repeated the boxes.
+        lines.extend(f"- {item}" for item in layout if not item.startswith("Composition:") or design.get("source") == "user")
     look = ([design["background"]] if design.get("background") and not entry.get("scene") else []) + list(design.get("look") or [])
     if look:
         lines.append("Look: " + " ".join(part.rstrip(" ;,.") + "." for part in look))
     if entry.get("direction"):
         lines.append(f"Art direction: {entry['direction']}")
     lines.extend(_text_lines(entry.get("copy") or {}, design))
-    avoid = ["brands, text, claims, people or settings from the product photos" + (" or the colour reference" if tone_path else ""),
-             "extra product units", "distorted proportions", "clutter hiding the product"] + list(design.get("avoid") or [])
+    avoid = (["people or settings from the colour reference"] if tone_path else []) + [
+        "extra product units", "clutter hiding the product"] + list(design.get("avoid") or [])
     lines.append("Avoid: " + "; ".join(dict.fromkeys(item.rstrip(" ;,.") for item in avoid)) + ".")
     lines.extend(frame_text)
     return "\n".join(lines) + "\n", frame

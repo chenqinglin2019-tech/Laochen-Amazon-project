@@ -1,4 +1,4 @@
-# 字段、状态与错误码（V8.1）
+# 字段、状态与错误码（V8.3）
 
 ## plan.json
 
@@ -13,6 +13,8 @@
 | `cast` | 有图位 `people` 为 `"person"` 或 `true` 时必填，英文，≤300 字符：新模特的年龄段、发型发色、肤色、体型、穿着风格；要和参考图里的人明显不同，不得写参考或真人名人 |
 | `cast_anchor` | 可选：由哪个带模特的图位先定下模特（默认第一个） |
 | `hide` | 可选：`{"<照片 id>": [[x, y, w, h], …]}`，每张照片最多 8 个框；框里的人脸、人物或无关品牌会被抹掉，模型只看到遮挡后的照片 |
+| `cutout` | 可选（V8.3）：要抠图做底稿的整体照 id 列表，最多 4 张；Mac（macOS 14+）先用自带的系统抠图在本机抠（免费），抠不成的和 Windows 上的交给易逊后台（每张 1 积分）；按照片内容缓存在项目 `cutouts/`。只在有图位用得上时才调用；结果里 `cutout.drafts` 是用了底稿的图位、`cut_on_this_mac` 是本机抠了几张、`points_used` 是这次扣的积分、`problems` 是没抠成的原因 |
+| `world` | 可选，整套视觉（V8.2）：`intensity`（`restrained` / `standard` / `bold`，默认按品类）、`hammer`（英文 ≤160 字符，本套标志元素）、`accent` / `ink` / `field`（`#RRGGBB`：强调色默认从产品照片取，文字色默认 #1F2A3A，`field` 写了就用纯色背景代替实景） |
 | `product.name` | 必填，≤80 字符 |
 | `product.look` | 必填，英文，≤500 字符：形状、颜色、材质、有辨识度的部件 |
 | `product.scale` | 可选，≤240 字符：真实尺寸或相对参照 |
@@ -38,6 +40,7 @@
 | 字段 | 说明 |
 |---|---|
 | `template` | 必填：目录里的模板 id，或 `"custom"` |
+| `device` | 可选（V8.2）：图解方式 `hero` / `inventory` / `measure` / `callouts` / `zoom` / `steps` / `compare` / `icons` / `grid` / `numbers`；默认按模板版式和图位选。`zoom`（放大圈）要这张图的 `photos` 里有细节照，否则改成 `callouts` 并返回 `ZOOM_NEEDS_DETAIL_PHOTO` |
 | `design` | `custom` 时使用：`layout`（必填）、`style`、`typography`，各 ≤300 字符 |
 | `message` | 必填，≤160 字符：这张图要让买家明白的一句话 |
 | `scene` | ≤300 字符：环境、支撑面、少量道具。内置模板可省略（用模板的通用场景）；**用户模板必填**，必须为本产品原创 |
@@ -92,6 +95,7 @@
 | `COPY_WORDING` | 文字指向参考图、模板或竞品，或要求像某位真人、名人 |
 | `SCENE_REQUIRED` / `SCENE_LIKE_REFERENCE`（警告） | 用户模板图位没写 `scene` / 场景沿用了模板原图的大部分场景用词 |
 | `TONE_REF_UNKNOWN` / `TONE_REF_UNAVAILABLE` | `tone_ref` 指向不存在的参考 / 内置模板或没有色调图的模板 |
+| `BAD_CUTOUT` | `cutout` 不是整体照 id 列表或超过 4 张 |
 | `BOX_INVALID` / `PHOTO_MOSTLY_HIDDEN`（警告） | `hide` 的框不是合法比例框 / 照片大部分被遮挡 |
 
 **命令错误**（一行 JSON 的 `error` 以代码开头，退出码 2）：

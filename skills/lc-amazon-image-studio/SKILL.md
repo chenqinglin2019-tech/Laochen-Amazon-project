@@ -1,9 +1,9 @@
 ---
 name: lc-amazon-image-studio
-description: 基于真实产品资料制作 Amazon Listing 与 A+ 套图（V8.1 一次成图）。Agent 从模板库（内置模板＋用户参考套图拆解的专属模板）选出最合适的模板或自行策划，本地编译提示后由生图模型一次画出产品、场景和文案，直接交付成品文件；参考图只借色调与光线，模特每套新选且整套同一人，绝不照抄参考图里的人和场景；主图保证 255 纯白底。
+description: 基于真实产品资料制作 Amazon Listing 与 A+ 套图（V8.4 一次成图）。Agent 从模板库（内置模板＋用户参考套图拆解的专属模板）选出最合适的模板或自行策划，本地编译提示后由生图模型一次画出产品、场景和文案，直接交付成品文件；参考图只借色调与光线，模特每套新选且整套同一人，绝不照抄参考图里的人和场景；主图保证 255 纯白底。
 ---
 
-# 易逊-亚马逊套图生成 V8.1
+# 易逊-亚马逊套图生成 V8.2
 
 默认 1 张主图＋6 张副图；A+ 按需（模块默认 970×600，可逐个指定，如 `header:1464x600`）。用户的图位计划优先。Listing 默认 2000×2000（可选 2000×2600），两边 ≥1600 px。
 
@@ -14,6 +14,7 @@ description: 基于真实产品资料制作 Amazon Listing 与 A+ 套图（V8.1 
   - macOS：从 python.org 安装 3.12，装完运行一次 “Install Certificates.command”；或 `brew install python@3.12`。系统自带的 3.9 不够用。
   - Windows 11：`winget install -e --id Python.Python.3.12`（或 python.org 安装包，勾选 Add to PATH），之后一律用 `py -3`。不要用 Microsoft Store 的 `python3` 别名。
 - **运行时**：只需要 Pillow 和 NumPy，不需要 Node、浏览器或字体。`verify` 找到合适的 Python 就直接用；缺少时经用户同意后执行 `install --authorization user-confirmed`（私有缓存里建 venv，只装锁定版本的 wheel，不用 sudo、不改系统 Python）。以后 7 天内 `verify` 直接命中缓存。
+- **超分组件**（V8.4，可选，每台电脑一次）：装了以后副图和生成主图先在本机放大一倍（Real-ESRGAN 快速模型＋叠回原图细纹理）再缩到 2000，比插值放大清楚；本机运行、不扣积分、每张多 1–2 秒。装法：用户同意后 `P scripts/studio.py superres --install --authorization user-confirmed`（从 GitHub 下载官方发布包约 50 MB、核对校验值，只留 27 MB；宿主限制网络时先申请 github.com 和 objects.githubusercontent.com；装完自动试跑，显卡跑不了会记下、以后不再提）。不要：`superres --decline`。没装照常出图。Codex 不是完全访问模式时，沙箱会挡住显卡，超分自动退回插值放大（Mac 本机抠图同理会改走后台）。
 - **PowerShell 写法**：
   - 解释器路径含空格时写成 `& "C:\…\python.exe" scripts\studio.py …`。
   - 含空格或中文的路径加双引号。
@@ -39,7 +40,7 @@ description: 基于真实产品资料制作 Amazon Listing 与 A+ 套图（V8.1 
 - 离线、loopback 和合成凭据测试只验证安装与调用链路，不代表接收者公网或真实账户已通过验收。
 - 接收者报启动问题时，可运行只读 `python3 scripts/diagnose_auth.py --json`（Windows：`py -3 scripts\diagnose_auth.py --json`），不读 token、不联网、不改文件。安装诊断通过不代表云端鉴权通过；此命令不能替代原 auth_gate.py。平台范围和排查方法见 [maintenance.md](references/maintenance.md#接收者鉴权故障排查)。
 
-## 2. 生产流程（V8.1 一次成图）
+## 2. 生产流程（V8.2 一次成图）
 
 命令都在 skill 根目录执行，每个命令只输出一行 JSON，出错时退出码为 2。`P` 指 `verify` 返回的 `commands.python`；`D` 指项目文件夹。
 
@@ -54,12 +55,14 @@ description: 基于真实产品资料制作 Amazon Listing 与 A+ 套图（V8.1 
    - 整套选一个 family，保持风格一致；`preferred:true` 的用户模板优先。目录带 `contact_sheet` 时看它一次。
    - 每个副图位选与该图信息最匹配的模板；都不合适就写 `"template": "custom"`，自己策划 `design.layout`（必填）、`design.style`、`design.typography`。
    - 每张图只讲一件事：`message`（这张图要说明什么）＋`scene`（场景）＋`copy`（eyebrow / headline / subline / callouts，按 §3 文案规则）。用了用户模板的图位必须自己写 `scene`。
+   - **整套视觉**（V8.2，都可省）：`world.hammer` 用英文写一句本套的标志元素（每张图都以不同形态出现，如 "a soft water-ripple arc in the accent colour"），建议写；浓度 `world.intensity`（克制 / 标准 / 冲击）按品类自动、主色 `world.accent` 从产品照片自动取，`plan` 返回的 `look` 里能看到，不合适再写。每张图的图解方式 `device` 按图位自动选，相邻两张相同时 `plan` 会提醒。
    - **参考图先分析再决定**：看联系表，参考图的色调和光线确实适合这张图的设计时，才在该图位写 `"tone_ref"`（`"template"` 表示所选用户模板，或参考图 id 如 `"ref1"`），模型只能拿到它的色调光线；不合适或没有参考价值就不写，自主设计。
    - **有模特的图**：`people` 写 `"person"` 时必须写 `cast`（英文描述一位新模特：年龄段、发型发色、肤色、体型、穿着风格），要和参考图里的人明显不同。整套自动保持同一个人。
    - 产品照片里有人脸、人物或无关品牌时，在 `hide` 里框出（`{"<照片 id>": [[x, y, w, h]]}`），模型只看到遮挡后的照片。
+   - **抠图底稿**（V8.3，可省）：`cutout` 写适合抠的**整体照** id（最多 4 张），如 `"cutout": ["p1"]`。只挑产品连成一体、轮廓清楚的照片；分开摆放的配件、悬着的细管小球可能被抠丢，这样的照片不要写。**底稿决定成图的角度和摆法**：这个图位 `photos` 的第一张就是成图看到的角度。不带人、不带手、用内置模板的副图，会把抠好的产品摆在模板位置做底稿，原照片照样附上。**谁来抠**：Mac（macOS 14 及以上）先用 Skill 自带的系统抠图在本机抠，不联网、不扣积分；本机抠不成的照片，以及 Windows 上的全部照片，交给易逊后台抠，**每张扣 1 易逊积分**（同一项目再 plan 不重复扣）。在 Windows 上写 `cutout` 之前用一句话告诉用户会扣积分，用户不要就不写；Mac 上不用问。走后台时 `plan` 要联网（宿主限制网络时按“联网权限”申请 backend_url 主机）；返回的 `cutout.cut_on_this_mac` 是本机抠了几张、`points_used` 是扣了几分；返回的 `cutout.problems` 只需转告用户，抠不成的图位照常用原照片出图，不要为它重试或停下。
    - 用不到的图位写 `{"skip": true}`。字段见 [fields.md](references/fields.md#planjson)；示例：
      ```json
-     {"version": 1, "family": "<family id>", "people": false,
+     {"version": 1, "family": "<family id>", "people": false, "world": {"hammer": "a thin yellow band motif echoing the product's front band"},
       "cast": "Woman in her 30s, shoulder-length curly dark-brown hair, warm medium skin, relaxed linen shirt",
       "product": {"name": "Desk organizer", "look": "Rounded blue box with a yellow front band",
                   "scale": "About 30 cm tall", "keep": ["yellow front band"], "facts": ["30 x 20 x 10 cm", "3 compartments"]},
@@ -85,7 +88,7 @@ description: 基于真实产品资料制作 Amazon Listing 与 A+ 套图（V8.1 
      - 返回下一波 `reservations`，有就回到本步开头；返回 `retry_after_seconds` 时等够秒数再 `reserve --project D`。
      - 返回 `main_check` 时，看一次 `final/01_main.jpg`。
    - 波与波之间不调用 `status` 或 `plan`；只有改了 plan.json 才重新 `plan`。
-7. **交付**：`P scripts/studio.py deliver --project D`（需要鉴权通过记录）。核对 `image_count`，只把返回的 `files`（最终图片文件）和 `output_dir` 回复给用户；返回 `model_mismatch` 时如实告诉用户哪些图是之前的模特。不做预览图，不打压缩包。
+7. **交付**：`P scripts/studio.py deliver --project D`（需要鉴权通过记录）。核对 `image_count`，只把返回的 `files`（最终图片文件）和 `output_dir` 回复给用户；返回 `model_mismatch` 时如实告诉用户哪些图是之前的模特；返回 `superres_offer` 时在同一条回复里问一句要不要装超分组件（见 §0），不要为它停下或先装；返回 `superres_note` 时照它转告一句，不要自己改宿主设置。不做预览图，不打压缩包。
 
 ## 3. 硬规则（每条只写在这里）
 

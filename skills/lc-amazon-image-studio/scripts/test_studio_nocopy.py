@@ -207,16 +207,16 @@ class PromptTests(Fixture):
         entry = dict(plan["slots"][slot["id"]], people="person")
         photo = dict(self.project["photos"][0], hidden=True)
         prompt, _ = studio_prompt.compile_secondary(self.project, plan, slot, entry, design, [photo], "design/tones/x-t1.jpg")
-        self.assertIn(studio_prompt.PRODUCT_ONLY, prompt)
+        self.assertIn("use them only for the product's identity; ignore their background, props, people and lighting", prompt)
         self.assertIn("Blurred patches in it hide a person", prompt)
         self.assertIn("Image 2 - colour and light reference only", prompt)
-        self.assertIn("Avoid: brands, text, claims, people or settings from the product photos or the colour reference", prompt)
+        self.assertIn("Avoid: people or settings from the colour reference", prompt)
         self.assertNotIn("mask", prompt.lower())
         with_model = studio_prompt.with_identity(prompt, 3)
         self.assertEqual(with_model.count("Image 3 - this set's model"), 1)
         lines = with_model.splitlines()
-        self.assertEqual(lines.index(studio_prompt.PRODUCT_ONLY) - 1,
-                         next(i for i, line in enumerate(lines) if line.startswith("Image 3")))
+        model_index = next(i for i, line in enumerate(lines) if line.startswith("Image 3"))
+        self.assertTrue(lines[model_index - 1].startswith("Image 2 - colour and light reference"))
         self.assertEqual(studio_prompt.with_identity(with_model, 3), with_model)
 
     def test_the_agents_scene_replaces_the_templates_background(self):
@@ -225,13 +225,12 @@ class PromptTests(Fixture):
         source, family, template = studio_catalog.resolve(self.catalog, self.template)
         design = studio_prompt.design_from_template(source, family, template, slot)
         background = design["background"]
-        self.assertTrue(background)
+        self.assertEqual(background, "")  # Built-in template backgrounds are not reused.
         with_scene, _ = studio_prompt.compile_secondary(self.project, plan, slot, dict(plan["slots"][slot["id"]], scene="a hallway"),
                                                         design, self.project["photos"])
         without, _ = studio_prompt.compile_secondary(self.project, plan, slot, plan["slots"][slot["id"]], design, self.project["photos"])
-        self.assertNotIn(background.rstrip("."), with_scene)
         self.assertIn("Scene: a hallway", with_scene)
-        self.assertIn(background.rstrip("."), without)
+        self.assertNotIn("Scene: a hallway", without)
 
     def test_main_prompt_ignores_people_in_photos(self):
         plan, _, _ = studio_plan.validate(self.plan, self.project, self.catalog)
